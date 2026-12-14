@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Nexus">
+  <path d="M16 47V17l32 30V17" fill="none" stroke="#5B8CFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="16" cy="47" r="5.5" fill="#5B8CFF"/>
+  <circle cx="16" cy="17" r="5.5" fill="#5B8CFF"/>
+  <circle cx="48" cy="47" r="5.5" fill="#5B8CFF"/>
+  <circle cx="48" cy="17" r="5.5" fill="#F5A524"/>
+</svg>
