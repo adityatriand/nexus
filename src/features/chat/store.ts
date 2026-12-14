@@ -7,7 +7,7 @@ type State = {
   current: Session | null;
 };
 
-type Action =
+export type Action =
   | { type: "sessions"; sessions: SessionSummary[] }
   | { type: "open"; session: Session }
   | { type: "close" }
@@ -15,6 +15,7 @@ type Action =
   | { type: "append"; message: ChatMessage }
   | { type: "patch"; id: string; patch: Partial<ChatMessage> }
   | { type: "appendText"; id: string; delta: string }
+  | { type: "appendToolOutput"; id: string; delta: string }
   | { type: "addSwitch"; id: string; sw: { from: string; reason: string } }
   | { type: "title"; title: string };
 
@@ -41,6 +42,10 @@ function reducer(state: State, action: Action): State {
       return mapMessage(state, action.id, (m) => ({ ...m, ...action.patch }));
     case "appendText":
       return mapMessage(state, action.id, (m) => ({ ...m, content: m.content + action.delta }));
+    case "appendToolOutput":
+      return mapMessage(state, action.id, (m) =>
+        m.tool ? { ...m, tool: { ...m.tool, output: (m.tool.output ?? "") + action.delta } } : m,
+      );
     case "addSwitch":
       // caller drops the partial stream text when the router moves to the next provider
       return mapMessage(state, action.id, (m) => ({ ...m, content: "", switches: [...(m.switches ?? []), action.sw] }));

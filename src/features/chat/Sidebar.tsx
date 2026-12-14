@@ -1,19 +1,21 @@
 import { useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { FolderOpen, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { dayKey } from "@/features/router/router";
-import type { SessionSummary } from "@/lib/tauri";
+import type { ProjectInfo, SessionSummary } from "@/lib/tauri";
 
 type Props = {
   sessions: SessionSummary[];
   currentId: string | null;
+  project: ProjectInfo | null;
   onNew: () => void;
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
+  onOpenProject: () => void;
 };
 
-export function Sidebar({ sessions, currentId, onNew, onOpen, onDelete }: Props) {
+export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete, onOpenProject }: Props) {
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
   const today = dayKey("local", Date.now());
   const todays = sessions.filter((s) => dayKey("local", s.updated_at) === today);
@@ -54,6 +56,15 @@ export function Sidebar({ sessions, currentId, onNew, onOpen, onDelete }: Props)
       <Button type="button" className="h-10" onClick={onNew}>
         <Plus /> New session
       </Button>
+      <Button type="button" variant="outline" className="h-10" onClick={onOpenProject}>
+        <FolderOpen /> Open project
+      </Button>
+      {project && (
+        <div className="rounded-md border border-border bg-muted/50 px-2 py-1.5 text-xs">
+          <p className="truncate font-medium">{project.name}</p>
+          <p className="truncate font-mono text-muted-foreground">{project.root}</p>
+        </div>
+      )}
       <div className="flex flex-col gap-3 overflow-y-auto">
         {group("Today", todays)}
         {group("Earlier", earlier)}

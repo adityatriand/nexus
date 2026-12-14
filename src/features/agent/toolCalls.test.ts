@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import { accumulate, EMPTY_STATE, finish } from "./toolCalls";
+
+function chunk(toolCalls: unknown) {
+  return { choices: [{ delta: { tool_calls: toolCalls } }] };
+}
+
+describe("toolCalls accumulator", () => {
+  it("merges arguments split across chunks", () => {
+    let state = EMPTY_STATE;
+    state = accumulate(state, chunk([{ index: 0, id: "call_1", function: { name: "read_file", arguments: "" } }]));
+    state = accumulate(state, chunk([{ index: 0, function: { arguments: '{"path":"a.' } }]));
+    state = accumulate(state, chunk([{ index: 0, function: { arguments: 'ts"}' } }]));
+    expect(finish(state)).toEqual([{ id: "call_1", name: "read_file", args: '{"path":"a.ts"}' }]);
+  });
+
+  it("tracks two parallel calls by index", () => {
+    let state = EMPTY_STATE;
+    state = accumulate(state, chunk([{ index: 0, id: "call_1", function: { name: "read_file", arguments: "{}" } }]));
+    state = accumulate(state, chunk([{ index: 1, id: "call_2", function: { name: "search", arguments: "{}" } }]));
+    expect(finish(state)).toEqual([
+      { id: "call_1", name: "read_file", args: "{}" },
+      { id: "call_2", name: "search", args: "{}" },
+    ]);
+  });
+
+  it("returns no calls when the chunk has none", () => {
+    let state = EMPTY_STATE;
+    state = accumulate(state, { choices: [{ delta: { content: "hi" } }] });
+    expect(finish(state)).toEqual([]);
+  });
+});

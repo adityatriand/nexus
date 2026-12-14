@@ -1,4 +1,6 @@
+mod cmd;
 mod config;
+mod fs_tools;
 mod llm;
 mod store;
 
@@ -12,6 +14,142 @@ struct AppState {
     data_dir: std::path::PathBuf,
     config: Mutex<config::Config>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    // Set only by project_open; tool commands never take a root from the webview
+    project: Mutex<Option<std::path::PathBuf>>,
+}
+
+fn project_root(state: &AppState) -> Result<std::path::PathBuf, String> {
+    state
+        .project
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "no project open".to_string())
+}
+
+#[tauri::command]
+fn project_open(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<fs_tools::ProjectInfo, String> {
+    let info = fs_tools::project_open(&path)?;
+    *state.project.lock().unwrap() = Some(std::path::PathBuf::from(&info.root));
+    Ok(info)
+}
+
+#[tauri::command]
+fn fs_read(
+    path: String,
+    start: Option<usize>,
+    end: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<fs_tools::ReadResult, String> {
+    fs_tools::read(&project_root(&state)?, &path, start, end)
+}
+
+#[tauri::command]
+fn fs_list(
+    path: String,
+    depth: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    fs_tools::list(&project_root(&state)?, &path, depth)
+}
+
+#[tauri::command]
+fn fs_search(
+    pattern: String,
+    glob: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<fs_tools::Hit>, String> {
+    fs_tools::search(&project_root(&state)?, &pattern, glob.as_deref())
+}
+
+#[tauri::command]
+fn fs_edit_preview(
+    path: String,
+    old_text: String,
+    new_text: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<fs_tools::Preview, String> {
+    fs_tools::edit_preview(&project_root(&state)?, &path, &old_text, &new_text)
+}
+
+#[tauri::command]
+fn fs_write_preview(
+    path: String,
+    content: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<fs_tools::Preview, String> {
+    fs_tools::write_preview(&project_root(&state)?, &path, &content)
+}
+
+#[tauri::command]
+fn fs_apply(
+    path: String,
+    content: String,
+    expected_hash: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    fs_tools::apply(&project_root(&state)?, &path, &content, &expected_hash)
+}
+
+#[tauri::command]
+async fn cmd_run(
+    request_id: String,
+    command: String,
+    timeout_s: Option<u64>,
+    on_line: tauri::ipc::Channel<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<cmd::CmdResult, String> {
+    let root = project_root(&state)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    state
+        .cancels
+        .lock()
+        .unwrap()
+        .insert(request_id.clone(), cancel.clone());
+    let result = cmd::run(
+        &root,
+        &command,
+        timeout_s.unwrap_or(120),
+        cancel,
+        move |line| {
+            let _ = on_line.send(line);
+        },
+    )
+    .await;
+    state.cancels.lock().unwrap().remove(&request_id);
+    result
+}
+
+#[tauri::command]
+fn cmd_cancel(request_id: String, state: tauri::State<'_, AppState>) {
+    if let Some(flag) = state.cancels.lock().unwrap().get(&request_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+fn perms_get(state: tauri::State<'_, AppState>) -> config::Permissions {
+    state.config.lock().unwrap().permissions.clone()
+}
+
+#[tauri::command]
+fn perms_set(
+    command_allowlist: Vec<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<config::Permissions, String> {
+    let mut cfg = state.config.lock().unwrap();
+    let mut list: Vec<String> = command_allowlist
+        .into_iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
+    list.dedup();
+    cfg.permissions.command_allowlist = list;
+    config::save(&state.path, &cfg)?;
+    Ok(cfg.permissions.clone())
 }
 
 #[tauri::command]
@@ -157,12 +295,18 @@ fn sessions_list(state: tauri::State<'_, AppState>) -> Vec<store::SessionMeta> {
 }
 
 #[tauri::command]
-fn session_load(id: String, state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+fn session_load(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
     store::session_load(&state.data_dir, &id)
 }
 
 #[tauri::command]
-fn session_save(session: serde_json::Value, state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn session_save(
+    session: serde_json::Value,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     store::session_save(&state.data_dir, &session)
 }
 
@@ -189,6 +333,7 @@ pub fn run() {
                 data_dir,
                 config: Mutex::new(cfg),
                 cancels: Mutex::new(HashMap::new()),
+                project: Mutex::new(None),
             });
             Ok(())
         })
@@ -208,6 +353,17 @@ pub fn run() {
             session_load,
             session_save,
             session_delete,
+            project_open,
+            fs_read,
+            fs_list,
+            fs_search,
+            fs_edit_preview,
+            fs_write_preview,
+            fs_apply,
+            cmd_run,
+            cmd_cancel,
+            perms_get,
+            perms_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

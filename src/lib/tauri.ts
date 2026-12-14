@@ -38,10 +38,21 @@ export type ChatResult = { status: number; retry_after_s: number | null; error: 
 
 export type LlmEvent = { event: "chunk"; data: { data: unknown } } | { event: "done" };
 
+export type OpenAiToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+
+export type ChatBodyMessage = {
+  role: string;
+  content: string;
+  tool_calls?: OpenAiToolCall[];
+  tool_call_id?: string;
+};
+
 export type ChatBody = {
-  messages: { role: string; content: string }[];
+  messages: ChatBodyMessage[];
   max_tokens?: number;
   model?: string;
+  tools?: unknown[];
+  tool_choice?: string;
 };
 
 export function configGet(): Promise<ConfigView> {
@@ -83,9 +94,21 @@ export function llmCancel(requestId: string): Promise<void> {
   return invoke("llm_cancel", { requestId });
 }
 
+export type ToolCardStatus = "auto" | "pending" | "applied" | "denied" | "failed" | "ran";
+
+export type ToolCard = {
+  name: string;
+  args: string;
+  permission: "read" | "edit" | "command";
+  status: ToolCardStatus;
+  summary: string;
+  diff?: string;
+  output?: string;
+};
+
 export type ChatMessage = {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   content: string;
   provider?: string;
   model?: string;
@@ -93,6 +116,9 @@ export type ChatMessage = {
   switches?: { from: string; reason: string }[];
   ttft_ms?: number;
   created_at: number;
+  tool_calls?: { id: string; name: string; args: string }[];
+  tool_call_id?: string;
+  tool?: ToolCard;
 };
 
 export type Session = {
@@ -101,6 +127,7 @@ export type Session = {
   created_at: number;
   updated_at: number;
   pinned_provider: string | null;
+  project_root: string | null;
   messages: ChatMessage[];
 };
 
@@ -132,4 +159,62 @@ export function sessionSave(session: Session): Promise<void> {
 
 export function sessionDelete(id: string): Promise<void> {
   return invoke("session_delete", { id });
+}
+
+export type ProjectInfo = { root: string; name: string; repo_map: string; rules: string | null };
+export type ReadResult = { path: string; text: string; start: number; end: number; total_lines: number };
+export type Hit = { path: string; line: number; text: string };
+export type Preview = { path: string; before: string; after: string; before_hash: string };
+export type CmdResult = { code: number | null; timed_out: boolean; cancelled: boolean; tail: string };
+export type Permissions = { command_allowlist: string[] };
+
+export function projectOpen(path: string): Promise<ProjectInfo> {
+  return invoke("project_open", { path });
+}
+
+export function fsRead(path: string, start?: number, end?: number): Promise<ReadResult> {
+  return invoke("fs_read", { path, start, end });
+}
+
+export function fsList(path: string, depth?: number): Promise<string[]> {
+  return invoke("fs_list", { path, depth });
+}
+
+export function fsSearch(pattern: string, glob?: string): Promise<Hit[]> {
+  return invoke("fs_search", { pattern, glob });
+}
+
+export function fsEditPreview(path: string, oldText: string, newText: string): Promise<Preview> {
+  return invoke("fs_edit_preview", { path, oldText, newText });
+}
+
+export function fsWritePreview(path: string, content: string): Promise<Preview> {
+  return invoke("fs_write_preview", { path, content });
+}
+
+export function fsApply(path: string, content: string, expectedHash: string): Promise<void> {
+  return invoke("fs_apply", { path, content, expectedHash });
+}
+
+export function cmdRun(
+  requestId: string,
+  command: string,
+  timeoutS: number | undefined,
+  onLine: (line: string) => void,
+): Promise<CmdResult> {
+  const channel = new Channel<string>();
+  channel.onmessage = onLine;
+  return invoke("cmd_run", { requestId, command, timeoutS, onLine: channel });
+}
+
+export function cmdCancel(requestId: string): Promise<void> {
+  return invoke("cmd_cancel", { requestId });
+}
+
+export function permsGet(): Promise<Permissions> {
+  return invoke("perms_get", {});
+}
+
+export function permsSet(commandAllowlist: string[]): Promise<Permissions> {
+  return invoke("perms_set", { commandAllowlist });
 }

@@ -42,10 +42,21 @@ fn snippet(text: &str, max: usize) -> String {
 }
 
 async fn get_json(url: &str, key: &str) -> Result<serde_json::Value, String> {
-    let resp = client().get(url).bearer_auth(key).send().await.map_err(|e| e.to_string())?;
+    let resp = client()
+        .get(url)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     let status = resp.status();
     if !status.is_success() {
-        let text: String = resp.text().await.unwrap_or_default().chars().take(160).collect();
+        let text: String = resp
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
         return Err(format!("HTTP {}: {}", status.as_u16(), text));
     }
     resp.json().await.map_err(|e| e.to_string())
@@ -216,7 +227,7 @@ pub async fn chat_stream(
                 status: 0,
                 retry_after_s: None,
                 error: Some(e),
-            }
+            };
         }
     };
     let url = format!("{}/chat/completions", base);
@@ -238,7 +249,7 @@ pub async fn chat_stream(
                 status: 0,
                 retry_after_s: None,
                 error: Some(e.to_string()),
-            }
+            };
         }
     };
     let status = resp.status();
@@ -248,7 +259,13 @@ pub async fn chat_stream(
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok());
-        let text: String = resp.text().await.unwrap_or_default().chars().take(500).collect();
+        let text: String = resp
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(500)
+            .collect();
         return ChatResult {
             status: status.as_u16(),
             retry_after_s,
@@ -260,7 +277,11 @@ pub async fn chat_stream(
     let mut buffer: Vec<u8> = Vec::new();
     let mut got_first = false;
     let mut waited = Duration::ZERO;
-    let result = |status: u16, error: Option<String>| ChatResult { status, retry_after_s: None, error };
+    let result = |status: u16, error: Option<String>| ChatResult {
+        status,
+        retry_after_s: None,
+        error,
+    };
 
     loop {
         for line in take_lines(&mut buffer) {
@@ -329,7 +350,10 @@ mod tests {
         let mut buf = a.to_vec();
         assert!(take_lines(&mut buf).is_empty());
         buf.extend_from_slice(b);
-        assert_eq!(take_lines(&mut buf), vec!["data: {\"t\":\"a — 字\"}".to_string()]);
+        assert_eq!(
+            take_lines(&mut buf),
+            vec!["data: {\"t\":\"a — 字\"}".to_string()]
+        );
         assert!(buf.is_empty());
     }
 
@@ -375,11 +399,13 @@ mod tests {
 
     #[test]
     fn resolve_base_url_missing_account_id_errors() {
-        assert!(resolve_base_url(
-            "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
-            &None
-        )
-        .is_err());
+        assert!(
+            resolve_base_url(
+                "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+                &None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -392,8 +418,14 @@ mod tests {
 
     #[test]
     fn strip_models_prefix_strips_only_when_present() {
-        assert_eq!(strip_models_prefix("models/gemini-3.5-flash"), "gemini-3.5-flash");
-        assert_eq!(strip_models_prefix("openai/gpt-oss-120b"), "openai/gpt-oss-120b");
+        assert_eq!(
+            strip_models_prefix("models/gemini-3.5-flash"),
+            "gemini-3.5-flash"
+        );
+        assert_eq!(
+            strip_models_prefix("openai/gpt-oss-120b"),
+            "openai/gpt-oss-120b"
+        );
     }
 }
 
@@ -401,7 +433,7 @@ mod tests {
 #[cfg(test)]
 mod live {
     use super::*;
-    use crate::config::{apply_patch, default_config, parse_env, ProviderPatch};
+    use crate::config::{ProviderPatch, apply_patch, default_config, parse_env};
     use std::sync::atomic::AtomicUsize;
 
     #[tokio::test]
@@ -412,25 +444,53 @@ mod live {
         let mut cfg = default_config();
         for (id, field, value) in entries {
             let mut patch = ProviderPatch::default();
-            if field == "key" { patch.api_key = Some(value) } else { patch.account_id = Some(value) }
+            if field == "key" {
+                patch.api_key = Some(value)
+            } else {
+                patch.account_id = Some(value)
+            }
             let _ = apply_patch(&mut cfg, &id, patch);
         }
         if let Ok(acc) = std::env::var("NEXUS_CF_ACCOUNT") {
-            let _ = apply_patch(&mut cfg, "cloudflare", ProviderPatch { account_id: Some(acc), ..Default::default() });
+            let _ = apply_patch(
+                &mut cfg,
+                "cloudflare",
+                ProviderPatch {
+                    account_id: Some(acc),
+                    ..Default::default()
+                },
+            );
         }
         for p in cfg.providers.iter().filter(|p| !p.api_key.is_empty()) {
             let t = test_provider(p).await.unwrap();
-            let models = fetch_models(p).await.map(|m| m.len().to_string()).unwrap_or_else(|e| format!("err {e}"));
+            let models = fetch_models(p)
+                .await
+                .map(|m| m.len().to_string())
+                .unwrap_or_else(|e| format!("err {e}"));
             let chunks = Arc::new(AtomicUsize::new(0));
             let c = chunks.clone();
-            let channel = tauri::ipc::Channel::new(move |_| { c.fetch_add(1, Ordering::Relaxed); Ok(()) });
+            let channel = tauri::ipc::Channel::new(move |_| {
+                c.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            });
             let body = serde_json::json!({ "messages": [{ "role": "user", "content": "Count from 1 to 5 — one per line." }], "max_tokens": 200 });
             let started = std::time::Instant::now();
             let r = chat_stream(p.clone(), body, Arc::new(AtomicBool::new(false)), channel).await;
             println!(
                 "{:<10} test {} {} {}ms | models {} | stream {} chunks={} {}ms {}",
-                p.id, t.status, t.message, t.latency_ms, models, r.status, chunks.load(Ordering::Relaxed),
-                started.elapsed().as_millis(), r.error.unwrap_or_default().chars().take(80).collect::<String>()
+                p.id,
+                t.status,
+                t.message,
+                t.latency_ms,
+                models,
+                r.status,
+                chunks.load(Ordering::Relaxed),
+                started.elapsed().as_millis(),
+                r.error
+                    .unwrap_or_default()
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
             );
         }
     }

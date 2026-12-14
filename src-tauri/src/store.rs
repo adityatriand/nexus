@@ -116,7 +116,9 @@ pub fn sessions_list(dir: &Path) -> Vec<SessionMeta> {
 fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn session_path(dir: &Path, id: &str) -> Result<PathBuf, String> {

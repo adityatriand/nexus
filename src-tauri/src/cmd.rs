@@ -1,0 +1,219 @@
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+static LOGIN_PATH: OnceLock<Option<String>> = OnceLock::new();
+
+/// GUI apps launched from Finder get a minimal PATH; ask the user's login shell for the real one, once.
+pub fn login_path() -> Option<String> {
+    LOGIN_PATH.get_or_init(compute_login_path).clone()
+}
+
+fn compute_login_path() -> Option<String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let child = std::process::Command::new(&shell)
+        .arg("-ilc")
+        .arg(r#"printf "%s" "$PATH""#)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let pid = child.id();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_clone = done.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if !done_clone.load(Ordering::Relaxed) {
+            unsafe {
+                libc::kill(pid as i32, libc::SIGKILL);
+            }
+        }
+    });
+    let output = child.wait_with_output().ok()?;
+    done.store(true, Ordering::Relaxed);
+    let path = String::from_utf8(output.stdout).ok()?;
+    let path = path.trim();
+    if path.is_empty() {
+        None
+    } else {
+        Some(path.to_string())
+    }
+}
+
+#[derive(Serialize)]
+pub struct CmdResult {
+    pub code: Option<i32>,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub tail: String,
+}
+
+fn push_tail(tail: &mut VecDeque<String>, dropped: &mut usize, line: String) {
+    if tail.len() == 200 {
+        tail.pop_front();
+        *dropped += 1;
+    }
+    tail.push_back(line);
+}
+
+pub async fn run(
+    root: &Path,
+    command: &str,
+    timeout_s: u64,
+    cancel: Arc<AtomicBool>,
+    on_line: impl Fn(String) + Send + 'static,
+) -> Result<CmdResult, String> {
+    let timeout = std::time::Duration::from_secs(timeout_s.clamp(1, 600));
+
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    if let Some(path) = login_path() {
+        cmd.env("PATH", path);
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let pid = child.id().ok_or("failed to get pid")? as i32;
+
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stderr = child.stderr.take().ok_or("no stderr")?;
+    let mut stdout_lines = BufReader::new(stdout).lines();
+    let mut stderr_lines = BufReader::new(stderr).lines();
+    let mut stdout_done = false;
+    let mut stderr_done = false;
+
+    let mut tail: VecDeque<String> = VecDeque::new();
+    let mut dropped: usize = 0;
+    let start = std::time::Instant::now();
+    let mut timed_out = false;
+    let mut cancelled = false;
+
+    loop {
+        if stdout_done && stderr_done {
+            break;
+        }
+        tokio::select! {
+            line = stdout_lines.next_line(), if !stdout_done => {
+                match line {
+                    Ok(Some(l)) => {
+                        on_line(l.clone());
+                        push_tail(&mut tail, &mut dropped, l);
+                    }
+                    _ => stdout_done = true,
+                }
+            }
+            line = stderr_lines.next_line(), if !stderr_done => {
+                match line {
+                    Ok(Some(l)) => {
+                        on_line(l.clone());
+                        push_tail(&mut tail, &mut dropped, l);
+                    }
+                    _ => stderr_done = true,
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                if start.elapsed() >= timeout {
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if timed_out || cancelled {
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+
+    let mut tail_text = tail.into_iter().collect::<Vec<_>>().join("\n");
+    if dropped > 0 {
+        tail_text = format!("… ({} earlier lines)\n{}", dropped, tail_text);
+    }
+
+    Ok(CmdResult {
+        code: status.code(),
+        timed_out,
+        cancelled,
+        tail: tail_text,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root() -> std::path::PathBuf {
+        std::env::temp_dir()
+    }
+
+    #[tokio::test]
+    async fn echo_succeeds() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = run(&temp_root(), "echo hi", 5, cancel, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(result.code, Some(0));
+        assert_eq!(result.tail, "hi");
+        assert!(!result.timed_out);
+        assert!(!result.cancelled);
+    }
+
+    #[tokio::test]
+    async fn timeout_kills_long_command() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let started = std::time::Instant::now();
+        let result = run(&temp_root(), "sleep 5", 1, cancel, |_| {})
+            .await
+            .unwrap();
+        assert!(result.timed_out);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn keeps_last_200_lines_with_prefix() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = run(
+            &temp_root(),
+            "for i in $(seq 1 300); do echo line$i; done",
+            5,
+            cancel,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.tail.lines().count(), 201); // 200 lines + the dropped-count prefix
+        assert!(result.tail.starts_with("… (100 earlier lines)"));
+        assert!(result.tail.ends_with("line300"));
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_long_command() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            cancel_clone.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let result = run(&temp_root(), "sleep 5", 120, cancel, |_| {})
+            .await
+            .unwrap();
+        assert!(result.cancelled);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+}

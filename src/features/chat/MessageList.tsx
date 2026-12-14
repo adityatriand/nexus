@@ -1,5 +1,7 @@
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
+import { ToolCard } from "@/features/agent/ToolCard";
 import { CodeBlock } from "@/features/chat/CodeBlock";
 import type { ChatMessage } from "@/lib/tauri";
 
@@ -36,20 +38,40 @@ function AssistantBubble({ message, streaming }: { message: ChatMessage; streami
   );
 }
 
-export function MessageList({ messages, streamingId }: { messages: ChatMessage[]; streamingId: string | null }) {
+type Props = {
+  messages: ChatMessage[];
+  streamingId: string | null;
+  onToolDecision?: (toolCallId: string, decision: ApprovalDecision) => void;
+};
+
+export function MessageList({ messages, streamingId, onToolDecision }: Props) {
   return (
     <div className="flex flex-col gap-4 p-4">
-      {messages.map((m) =>
-        m.role === "user" ? (
-          <div key={m.id} className="flex justify-end">
-            <div className="max-w-[75ch] rounded-lg bg-primary px-4 py-3 text-sm text-primary-foreground">{m.content}</div>
-          </div>
-        ) : (
+      {messages.map((m) => {
+        if (m.role === "user") {
+          return (
+            <div key={m.id} className="flex justify-end">
+              <div className="max-w-[75ch] rounded-lg bg-primary px-4 py-3 text-sm text-primary-foreground">{m.content}</div>
+            </div>
+          );
+        }
+        if (m.role === "tool") {
+          return (
+            <div key={m.id} className="flex justify-start">
+              <div className="max-w-[75ch] flex-1">
+                <ToolCard message={m} onDecision={onToolDecision} />
+              </div>
+            </div>
+          );
+        }
+        // a tool-only turn (model called a tool without any text) has nothing to show here
+        if (!m.content && !m.error && m.id !== streamingId && (m.tool_calls?.length ?? 0) > 0) return null;
+        return (
           <div key={m.id} className="flex justify-start">
             <AssistantBubble message={m} streaming={m.id === streamingId} />
           </div>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }

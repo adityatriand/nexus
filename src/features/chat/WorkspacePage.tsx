@@ -1,23 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
+import { noProviderMessage, runAgentLoop } from "@/features/agent/loop";
 import { Composer } from "@/features/chat/Composer";
 import { MessageList } from "@/features/chat/MessageList";
 import { RouterPanel } from "@/features/chat/RouterPanel";
-import { sendWithFallback } from "@/features/chat/send";
 import { Sidebar } from "@/features/chat/Sidebar";
 import { useChatStore } from "@/features/chat/store";
 import { pick, type Usage } from "@/features/router/router";
-import type { ChatMessage, ProviderView, Session } from "@/lib/tauri";
-import { configGet, llmCancel, sessionDelete, sessionLoad, sessionSave, sessionsList, usageLoad } from "@/lib/tauri";
+import type { ChatMessage, ProjectInfo, ProviderView, Session } from "@/lib/tauri";
+import {
+  configGet,
+  llmCancel,
+  permsGet,
+  projectOpen,
+  sessionDelete,
+  sessionLoad,
+  sessionSave,
+  sessionsList,
+  usageLoad,
+} from "@/lib/tauri";
 
 function newSession(): Session {
   const now = Date.now();
-  return { id: crypto.randomUUID(), title: "", created_at: now, updated_at: now, pinned_provider: null, messages: [] };
-}
-
-function noProviderMessage(until: number | null): string {
-  if (until === null) return "Add a key in Providers";
-  const d = new Date(until);
-  return `No provider available until ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return { id: crypto.randomUUID(), title: "", created_at: now, updated_at: now, pinned_provider: null, project_root: null, messages: [] };
 }
 
 export function WorkspacePage() {
@@ -34,19 +40,69 @@ export function WorkspacePage() {
   const requestIdRef = useRef<string | null>(null);
   const cancelledRef = useRef(false);
 
+  const [project, setProject] = useState<ProjectInfo | null>(null);
+  const [projectError, setProjectError] = useState("");
+  // "Allow edits this session" is in-memory only, for the running session; a new session starts with it off
+  const sessionGrantsRef = useRef<{ editsAllowed: boolean }>({ editsAllowed: false });
+  const [editsAllowedView, setEditsAllowedView] = useState(false);
+  const [commandAllowlist, setCommandAllowlist] = useState<string[]>([]);
+  // pending tool approvals, resolved by the ApprovalCard's buttons
+  const approvalsRef = useRef<Map<string, (decision: ApprovalDecision) => void>>(new Map());
+
+  const currentRef = useRef<Session | null>(state.current);
+  useEffect(() => {
+    currentRef.current = state.current;
+  }, [state.current]);
+
   useEffect(() => {
     configGet().then((c) => setProviders(c.providers));
     sessionsList().then((s) => dispatch({ type: "sessions", sessions: s }));
     usageLoad().then((u) => setUsage(u as Usage));
+    permsGet().then((p) => setCommandAllowlist(p.command_allowlist));
   }, [dispatch]);
+
+  const persistSession = useCallback(async () => {
+    if (currentRef.current) await sessionSave(currentRef.current);
+  }, []);
+
+  const requestApproval = useCallback((toolCallId: string): Promise<ApprovalDecision> => {
+    return new Promise((resolve) => {
+      approvalsRef.current.set(toolCallId, resolve);
+    });
+  }, []);
+
+  const handleToolDecision = useCallback((toolCallId: string, decision: ApprovalDecision) => {
+    const resolve = approvalsRef.current.get(toolCallId);
+    if (!resolve) return;
+    approvalsRef.current.delete(toolCallId);
+    resolve(decision);
+  }, []);
 
   const handleNew = useCallback(() => {
     dispatch({ type: "open", session: newSession() });
+    setProject(null);
+    setProjectError("");
+    sessionGrantsRef.current.editsAllowed = false;
+    setEditsAllowedView(false);
   }, [dispatch]);
 
   const handleOpen = useCallback(
     async (id: string) => {
-      dispatch({ type: "open", session: await sessionLoad(id) });
+      const session = await sessionLoad(id);
+      dispatch({ type: "open", session });
+      sessionGrantsRef.current.editsAllowed = false;
+      setEditsAllowedView(false);
+      if (session.project_root) {
+        try {
+          setProject(await projectOpen(session.project_root));
+          setProjectError("");
+        } catch (e) {
+          setProject(null);
+          setProjectError(String(e));
+        }
+      } else {
+        setProject(null);
+      }
     },
     [dispatch],
   );
@@ -69,8 +125,29 @@ export function WorkspacePage() {
     [dispatch, state.current],
   );
 
+  const handleOpenProject = useCallback(async () => {
+    const path = await open({ directory: true });
+    if (!path || Array.isArray(path)) return;
+    try {
+      const info = await projectOpen(path);
+      setProject(info);
+      setProjectError("");
+      if (state.current) {
+        const next = { ...state.current, project_root: info.root };
+        dispatch({ type: "open", session: next });
+        await sessionSave(next);
+      }
+    } catch (e) {
+      setProjectError(String(e));
+    }
+  }, [dispatch, state.current]);
+
   const handleStop = useCallback(async () => {
     cancelledRef.current = true;
+    // a card left waiting would block the loop forever, so Stop answers it with Deny
+    for (const resolve of approvalsRef.current.values()) resolve({ action: "deny", note: "stopped by the user" });
+    approvalsRef.current.clear();
+    // llm_cancel and cmd_run share one cancel table in Rust, so this stops a running command too
     if (requestIdRef.current) await llmCancel(requestIdRef.current);
   }, []);
 
@@ -79,42 +156,32 @@ export function WorkspacePage() {
       const session = state.current;
       if (!session) return;
       const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content: text, created_at: Date.now() };
-      const assistantId = crypto.randomUUID();
-      const assistantMsg: ChatMessage = { id: assistantId, role: "assistant", content: "", created_at: Date.now() };
       dispatch({ type: "append", message: userMsg });
-      dispatch({ type: "append", message: assistantMsg });
+      if (!session.title) dispatch({ type: "title", title: text.slice(0, 60) });
 
-      const requestId = crypto.randomUUID();
-      requestIdRef.current = requestId;
       cancelledRef.current = false;
       setSending(true);
-      setStreamingId(assistantId);
 
-      let content = "";
-      const switches: { from: string; reason: string }[] = [];
-      // failed or cancelled turns have empty content, which some providers reject with 400
-      const history = [...session.messages, userMsg]
-        .filter((m) => m.content.trim() && !m.error)
-        .map((m) => ({ role: m.role, content: m.content }));
-
-      const result = await sendWithFallback({
-        requestId,
+      await runAgentLoop({
+        dispatch,
         providers,
         usage,
         invalid: invalidRef.current,
         pinned: session.pinned_provider,
-        messages: history,
-        onText: (delta) => {
-          content += delta;
-          dispatch({ type: "appendText", id: assistantId, delta });
+        project,
+        history: [...session.messages, userMsg],
+        sessionGrants: sessionGrantsRef.current,
+        commandAllowlist,
+        onRequestId: (id) => {
+          requestIdRef.current = id;
         },
-        onSwitch: (sw) => {
-          content = "";
-          switches.push(sw);
-          dispatch({ type: "addSwitch", id: assistantId, sw });
-          setLastSwitch({ ...sw, at: Date.now() });
-        },
+        onStreamingId: setStreamingId,
+        onSwitch: (sw) => setLastSwitch({ ...sw, at: Date.now() }),
         onUsage: setUsage,
+        onActiveProvider: setActiveId,
+        onAllowlistChange: setCommandAllowlist,
+        onPersist: persistSession,
+        requestApproval,
         isCancelled: () => cancelledRef.current,
       });
 
@@ -122,28 +189,10 @@ export function WorkspacePage() {
       setSending(false);
       setStreamingId(null);
       setInvalidView(new Set(invalidRef.current));
-
-      const finalAssistant: ChatMessage = {
-        ...assistantMsg,
-        content,
-        switches: switches.length > 0 ? switches : undefined,
-        ...(result.ok
-          ? { provider: result.provider, model: result.model, ttft_ms: result.ttftMs ?? undefined }
-          : { error: result.cancelled ? "Cancelled" : noProviderMessage(result.until) }),
-      };
-      if (result.ok) setActiveId(result.provider);
-
-      const finalSession: Session = {
-        ...session,
-        title: session.title || text.slice(0, 60),
-        updated_at: Date.now(),
-        messages: [...session.messages, userMsg, finalAssistant],
-      };
-      dispatch({ type: "open", session: finalSession });
-      await sessionSave(finalSession);
+      setEditsAllowedView(sessionGrantsRef.current.editsAllowed);
       dispatch({ type: "sessions", sessions: await sessionsList() });
     },
-    [dispatch, providers, state.current, usage],
+    [commandAllowlist, dispatch, persistSession, project, providers, requestApproval, state.current, usage],
   );
 
   const providersWithKeys = providers.filter((p) => p.has_key);
@@ -156,9 +205,11 @@ export function WorkspacePage() {
         <Sidebar
           sessions={state.sessions}
           currentId={state.current?.id ?? null}
+          project={project}
           onNew={handleNew}
           onOpen={handleOpen}
           onDelete={handleDelete}
+          onOpenProject={handleOpenProject}
         />
       </aside>
 
@@ -166,7 +217,14 @@ export function WorkspacePage() {
         {state.current ? (
           <>
             <header className="flex items-center justify-between gap-3 border-b border-border p-3">
-              <h2 className="truncate font-display text-base font-semibold">{state.current.title || "New session"}</h2>
+              <div className="flex items-center gap-2 overflow-hidden">
+                <h2 className="truncate font-display text-base font-semibold">{state.current.title || "New session"}</h2>
+                {project && (
+                  <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                    {editsAllowedView ? "Edits allowed this session" : "Mode: Ask before edits"}
+                  </span>
+                )}
+              </div>
               <div className="flex flex-col gap-1">
                 <label htmlFor="pin-provider" className="sr-only">
                   Pin provider
@@ -186,13 +244,20 @@ export function WorkspacePage() {
                 </select>
               </div>
             </header>
+            {projectError && <p className="px-3 pt-2 text-sm text-destructive">{projectError}</p>}
             <div className="flex-1 overflow-y-auto">
-              <MessageList messages={state.current.messages} streamingId={streamingId} />
+              <MessageList messages={state.current.messages} streamingId={streamingId} onToolDecision={handleToolDecision} />
             </div>
             {noneAvailable?.provider === null && !sending && (
               <p className="px-3 text-sm text-muted-foreground">{noProviderMessage(noneAvailable.until)}</p>
             )}
-            <Composer disabled={sending || noneAvailable?.provider === null} sending={sending} onSend={handleSend} onStop={handleStop} />
+            <Composer
+              disabled={sending || noneAvailable?.provider === null}
+              sending={sending}
+              projectRoot={project?.root ?? null}
+              onSend={handleSend}
+              onStop={handleStop}
+            />
           </>
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">

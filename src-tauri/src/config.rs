@@ -35,6 +35,14 @@ pub struct ProviderConfig {
 pub struct Config {
     pub version: u32,
     pub providers: Vec<ProviderConfig>, // vec order = fallback chain order
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Permissions {
+    // exact strings only: `npm run lint && rm -rf ~` must never match `npm run lint`
+    pub command_allowlist: Vec<String>,
 }
 
 pub fn default_providers() -> Vec<ProviderConfig> {
@@ -127,6 +135,7 @@ pub fn default_config() -> Config {
     Config {
         version: 1,
         providers: default_providers(),
+        permissions: Permissions::default(),
     }
 }
 
@@ -330,20 +339,28 @@ pub fn parse_env(text: &str) -> (Vec<(String, String, String)>, Vec<String>) {
             continue;
         }
         match name {
-            "GEMINI_API_KEY" => applied.push(("gemini".to_string(), "key".to_string(), value.to_string())),
-            "GROQ_API_KEY" => applied.push(("groq".to_string(), "key".to_string(), value.to_string())),
+            "GEMINI_API_KEY" => {
+                applied.push(("gemini".to_string(), "key".to_string(), value.to_string()))
+            }
+            "GROQ_API_KEY" => {
+                applied.push(("groq".to_string(), "key".to_string(), value.to_string()))
+            }
             "Z_API_KEY" | "ZAI_API_KEY" => {
                 applied.push(("zai".to_string(), "key".to_string(), value.to_string()))
             }
-            "CLOUDFLARE_API_KEY" | "CLOUDFLARE_API_TOKEN" => {
-                applied.push(("cloudflare".to_string(), "key".to_string(), value.to_string()))
-            }
+            "CLOUDFLARE_API_KEY" | "CLOUDFLARE_API_TOKEN" => applied.push((
+                "cloudflare".to_string(),
+                "key".to_string(),
+                value.to_string(),
+            )),
             "CLOUDFLARE_ACCOUNT_ID" => applied.push((
                 "cloudflare".to_string(),
                 "account_id".to_string(),
                 value.to_string(),
             )),
-            "COHERE_API_KEY" => applied.push(("cohere".to_string(), "key".to_string(), value.to_string())),
+            "COHERE_API_KEY" => {
+                applied.push(("cohere".to_string(), "key".to_string(), value.to_string()))
+            }
             other => ignored.push(other.to_string()),
         }
     }
@@ -372,7 +389,15 @@ mod tests {
         let path = dir.join("config.json");
         let mut providers = default_providers();
         providers.truncate(1);
-        save(&path, &Config { version: 1, providers }).unwrap();
+        save(
+            &path,
+            &Config {
+                version: 1,
+                providers,
+                permissions: Permissions::default(),
+            },
+        )
+        .unwrap();
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.providers.len(), 5);
         fs::remove_dir_all(&dir).unwrap();
@@ -475,7 +500,11 @@ mod tests {
         assert_eq!(
             applied,
             vec![
-                ("gemini".to_string(), "key".to_string(), "abc123".to_string()),
+                (
+                    "gemini".to_string(),
+                    "key".to_string(),
+                    "abc123".to_string()
+                ),
                 ("zai".to_string(), "key".to_string(), "zzz".to_string()),
                 (
                     "cloudflare".to_string(),

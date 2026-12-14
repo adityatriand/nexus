@@ -2,8 +2,9 @@ import { useCallback, useState } from "react";
 import { Splash } from "@/components/Splash";
 import { WorkspacePage } from "@/features/chat/WorkspacePage";
 import { ProvidersPage } from "@/features/providers/ProvidersPage";
+import { PermissionsPage } from "@/features/settings/PermissionsPage";
 
-type Page = "workspace" | "providers";
+type Page = "workspace" | "providers" | "permissions";
 
 export default function App() {
   const [splash, setSplash] = useState(true);
@@ -40,12 +41,24 @@ export default function App() {
             >
               Providers
             </button>
+            <button
+              type="button"
+              aria-current={page === "permissions" ? "page" : undefined}
+              onClick={() => setPage("permissions")}
+              className={`flex h-10 items-center rounded-md px-3 text-left text-sm ${
+                page === "permissions" ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground"
+              }`}
+            >
+              Permissions
+            </button>
           </nav>
         </aside>
         <div className="flex flex-1 flex-col overflow-hidden">
           <div data-tauri-drag-region className="h-[28px] shrink-0" />
           <main className={`flex-1 ${page === "workspace" ? "overflow-hidden" : "overflow-y-auto"}`}>
-            {page === "workspace" ? <WorkspacePage /> : <ProvidersPage />}
+            {page === "workspace" && <WorkspacePage />}
+            {page === "providers" && <ProvidersPage />}
+            {page === "permissions" && <PermissionsPage />}
           </main>
         </div>
       </div>

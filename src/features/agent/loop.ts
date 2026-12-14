@@ -1,0 +1,306 @@
+// The agent loop: send -> run any tool calls through the permission gate -> repeat until done.
+import { diffLines } from "diff";
+import type { Dispatch } from "react";
+import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
+import { capResult, execRead, permissionOf, TOOLS } from "@/features/agent/tools";
+import { sendWithFallback, type SendMessage, type ToolCall } from "@/features/chat/send";
+import type { Action } from "@/features/chat/store";
+import type { Usage } from "@/features/router/router";
+import type { ChatMessage, ProjectInfo, ProviderView, ToolCard } from "@/lib/tauri";
+import { cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet } from "@/lib/tauri";
+
+export const STEP_LIMIT = 25;
+
+export type LoopResult =
+  | { status: "done" }
+  | { status: "cancelled" }
+  | { status: "no_provider"; until: number | null }
+  | { status: "step_limit" };
+
+export function noProviderMessage(until: number | null): string {
+  if (until === null) return "Add a key in Providers";
+  const d = new Date(until);
+  return `No provider available until ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+const AGENT_RULES = `You are Nexus, an autonomous coding agent working in a local project.
+Use tools to inspect the project before making changes; don't invent paths or behavior you haven't read.
+edit_file needs an exact, unique old_text, copied from a prior read_file result WITHOUT the line-number prefix.
+Prefer small, targeted edits over rewriting whole files.
+When you are done, answer briefly.`;
+
+function buildSystemPrompt(project: ProjectInfo): string {
+  const parts = [AGENT_RULES, `Project: ${project.name}`, `Repo map:\n${project.repo_map}`];
+  if (project.rules) parts.push(`Project rules:\n${project.rules}`);
+  return parts.join("\n\n");
+}
+
+// Keeps an assistant tool_calls message paired with its tool results; drops failed/cancelled turns.
+function toSendMessages(history: ChatMessage[]): SendMessage[] {
+  return history
+    .filter((m) => !m.error && (m.content.trim() || (m.tool_calls?.length ?? 0) > 0 || m.role === "tool"))
+    .map((m) => ({ role: m.role, content: m.content, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id }));
+}
+
+function buildDiff(before: string, after: string): { text: string; added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  const lines: string[] = [];
+  for (const part of diffLines(before, after)) {
+    const prefix = part.added ? "+" : part.removed ? "-" : " ";
+    const partLines = part.value.replace(/\n$/, "").split("\n");
+    if (part.added) added += partLines.length;
+    if (part.removed) removed += partLines.length;
+    for (const l of partLines) lines.push(`${prefix}${l}`);
+  }
+  return { text: lines.slice(0, 400).join("\n"), added, removed };
+}
+
+function appendToolMessage(dispatch: Dispatch<Action>, id: string, toolCallId: string, content: string, tool?: ToolCard) {
+  dispatch({ type: "append", message: { id, role: "tool", content, tool_call_id: toolCallId, created_at: Date.now(), tool } });
+}
+
+function patchMessage(dispatch: Dispatch<Action>, id: string, patch: Partial<ChatMessage>) {
+  dispatch({ type: "patch", id, patch });
+}
+
+export type RunAgentOpts = {
+  dispatch: Dispatch<Action>;
+  providers: ProviderView[];
+  usage: Usage;
+  invalid: Set<string>;
+  pinned: string | null;
+  project: ProjectInfo | null;
+  history: ChatMessage[];
+  sessionGrants: { editsAllowed: boolean };
+  commandAllowlist: string[];
+  onRequestId: (id: string | null) => void;
+  onStreamingId: (id: string | null) => void;
+  onSwitch: (sw: { from: string; reason: string }) => void;
+  onUsage: (usage: Usage) => void;
+  onActiveProvider: (id: string) => void;
+  onAllowlistChange: (list: string[]) => void;
+  onPersist: () => Promise<void>;
+  requestApproval: (toolCallId: string) => Promise<ApprovalDecision>;
+  isCancelled: () => boolean;
+};
+
+async function runTool(tc: ToolCall, opts: RunAgentOpts): Promise<string> {
+  const msgId = crypto.randomUUID();
+  let args: Record<string, unknown> = {};
+  try {
+    args = tc.args.trim() ? JSON.parse(tc.args) : {};
+  } catch (e) {
+    const text = `invalid JSON arguments: ${(e as Error).message}`;
+    appendToolMessage(opts.dispatch, msgId, tc.id, text);
+    return text;
+  }
+
+  const permission = permissionOf(tc.name);
+  if (permission === null) {
+    const text = "unknown tool; available: read_file, list_dir, search, edit_file, write_file, run_command";
+    appendToolMessage(opts.dispatch, msgId, tc.id, text);
+    return text;
+  }
+
+  if (permission === "read") {
+    let text: string;
+    try {
+      text = await execRead(tc.name, args);
+    } catch (e) {
+      text = String(e);
+    }
+    appendToolMessage(opts.dispatch, msgId, tc.id, text, {
+      name: tc.name,
+      args: tc.args,
+      permission,
+      status: "auto",
+      summary: "auto-allowed (read)",
+    });
+    return text;
+  }
+
+  if (permission === "edit") return runEdit(tc, args, msgId, opts);
+  return runCommand(tc, args, msgId, opts);
+}
+
+async function runEdit(tc: ToolCall, args: Record<string, unknown>, msgId: string, opts: RunAgentOpts): Promise<string> {
+  let preview;
+  try {
+    preview =
+      tc.name === "write_file"
+        ? await fsWritePreview(args.path as string, args.content as string)
+        : await fsEditPreview(args.path as string, args.old_text as string, args.new_text as string);
+  } catch (e) {
+    const text = String(e);
+    appendToolMessage(opts.dispatch, msgId, tc.id, text);
+    return text;
+  }
+
+  const { text: diffText, added, removed } = buildDiff(preview.before, preview.after);
+  const card: ToolCard = {
+    name: tc.name,
+    args: tc.args,
+    permission: "edit",
+    status: "pending",
+    summary: `${preview.path} +${added} −${removed}`,
+    diff: diffText,
+  };
+  appendToolMessage(opts.dispatch, msgId, tc.id, "", card);
+
+  const apply = async (): Promise<string> => {
+    try {
+      await fsApply(preview.path, preview.after, preview.before_hash);
+    } catch (e) {
+      // e.g. the file changed after the preview: tell the model instead of crashing the loop
+      const text = `edit not applied: ${String(e)}`;
+      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "failed", summary: text } });
+      return text;
+    }
+    const text = `applied: +${added} −${removed} lines`;
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "applied", summary: text } });
+    return text;
+  };
+
+  if (opts.sessionGrants.editsAllowed) return apply();
+
+  const decision = await opts.requestApproval(tc.id);
+  if (decision.action === "deny") {
+    const text = `User denied this edit.${decision.note ? ` Note: ${decision.note}` : ""}`;
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+    return text;
+  }
+  if (decision.action === "allow_session") opts.sessionGrants.editsAllowed = true;
+  return apply();
+}
+
+async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: string, opts: RunAgentOpts): Promise<string> {
+  const command = String(args.command ?? "");
+  const allowed = opts.commandAllowlist.includes(command);
+  const card: ToolCard = { name: "run_command", args: tc.args, permission: "command", status: allowed ? "auto" : "pending", summary: command };
+  appendToolMessage(opts.dispatch, msgId, tc.id, "", card);
+
+  if (!allowed) {
+    const decision = await opts.requestApproval(tc.id);
+    if (decision.action === "deny") {
+      const text = `User denied this command.${decision.note ? ` Note: ${decision.note}` : ""}`;
+      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+      return text;
+    }
+    if (decision.action === "always_allow") {
+      opts.commandAllowlist.push(command);
+      try {
+        await permsSet(opts.commandAllowlist);
+      } catch {
+        // still run this one even if persisting the allowlist failed
+      }
+      opts.onAllowlistChange(opts.commandAllowlist);
+    }
+  }
+
+  patchMessage(opts.dispatch, msgId, { tool: { ...card, status: "ran" } });
+  const requestId = crypto.randomUUID();
+  opts.onRequestId(requestId);
+  let res;
+  try {
+    res = await cmdRun(requestId, command, undefined, (line) => {
+      opts.dispatch({ type: "appendToolOutput", id: msgId, delta: `${line}\n` });
+    });
+  } catch (e) {
+    const text = `command failed to start: ${String(e)}`;
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "failed", summary: text } });
+    return text;
+  } finally {
+    opts.onRequestId(null);
+  }
+
+  const status = res.cancelled ? "cancelled" : res.timed_out ? "timed out" : `exit ${res.code}`;
+  const text = capResult(`${status}\n${res.tail}`);
+  patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "ran", summary: `${command} — ${status}`, output: res.tail } });
+  return text;
+}
+
+export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
+  const { dispatch } = opts;
+  const tools = opts.project ? TOOLS : undefined;
+  const systemMessages: SendMessage[] = opts.project ? [{ role: "system", content: buildSystemPrompt(opts.project) }] : [];
+  const apiMessages: SendMessage[] = [...systemMessages, ...toSendMessages(opts.history)];
+  let usage = opts.usage;
+
+  for (let step = 0; step < STEP_LIMIT; step++) {
+    if (opts.isCancelled()) return { status: "cancelled" };
+
+    const assistantId = crypto.randomUUID();
+    dispatch({ type: "append", message: { id: assistantId, role: "assistant", content: "", created_at: Date.now() } });
+    opts.onStreamingId(assistantId);
+
+    let content = "";
+    const switches: { from: string; reason: string }[] = [];
+    const requestId = crypto.randomUUID();
+    opts.onRequestId(requestId);
+
+    const result = await sendWithFallback({
+      requestId,
+      providers: opts.providers,
+      usage,
+      invalid: opts.invalid,
+      pinned: opts.pinned,
+      messages: apiMessages,
+      tools,
+      onText: (delta) => {
+        content += delta;
+        dispatch({ type: "appendText", id: assistantId, delta });
+      },
+      onSwitch: (sw) => {
+        content = "";
+        switches.push(sw);
+        dispatch({ type: "addSwitch", id: assistantId, sw });
+        opts.onSwitch(sw);
+      },
+      onUsage: (u) => {
+        usage = u;
+        opts.onUsage(u);
+      },
+      isCancelled: opts.isCancelled,
+    });
+
+    opts.onRequestId(null);
+    opts.onStreamingId(null);
+
+    if (!result.ok) {
+      const error = result.cancelled ? "Cancelled" : noProviderMessage(result.until);
+      patchMessage(dispatch, assistantId, { error });
+      await opts.onPersist();
+      return result.cancelled ? { status: "cancelled" } : { status: "no_provider", until: result.until };
+    }
+
+    patchMessage(dispatch, assistantId, {
+      provider: result.provider,
+      model: result.model,
+      ttft_ms: result.ttftMs ?? undefined,
+      switches: switches.length > 0 ? switches : undefined,
+      tool_calls: result.toolCalls.length > 0 ? result.toolCalls : undefined,
+    });
+    opts.onActiveProvider(result.provider);
+
+    if (result.toolCalls.length === 0) {
+      await opts.onPersist();
+      return { status: "done" };
+    }
+
+    apiMessages.push({ role: "assistant", content, tool_calls: result.toolCalls });
+    for (const tc of result.toolCalls) {
+      if (opts.isCancelled()) return { status: "cancelled" };
+      const resultText = await runTool(tc, opts);
+      apiMessages.push({ role: "tool", content: resultText, tool_call_id: tc.id });
+    }
+    await opts.onPersist();
+  }
+
+  dispatch({
+    type: "append",
+    message: { id: crypto.randomUUID(), role: "assistant", content: "", error: "Step limit reached.", created_at: Date.now() },
+  });
+  await opts.onPersist();
+  return { status: "step_limit" };
+}
