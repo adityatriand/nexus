@@ -29,6 +29,15 @@ function stateText(p: ProviderView, usage: Usage, now: number, invalid: Set<stri
   }
 }
 
+function stateColor(p: ProviderView, usage: Usage, now: number, invalid: Set<string>, activeId: string | null): string {
+  if (p.id === activeId) return "text-success";
+  const s = stateOf(p, usage, now, invalid);
+  if (s.ok) return "text-muted-foreground";
+  if (s.blocked === "cooldown") return "text-warning";
+  if (s.blocked === "invalid_key") return "text-destructive";
+  return "text-muted-foreground";
+}
+
 type Props = {
   providers: ProviderView[];
   usage: Usage;
@@ -43,6 +52,9 @@ export function RouterPanel({ providers, usage, invalid, activeId, lastSwitch }:
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const withKeys = providers.filter((p) => p.has_key);
+  const withoutKeys = providers.length - withKeys.length;
 
   const today = providers.reduce(
     (acc, p) => {
@@ -60,25 +72,32 @@ export function RouterPanel({ providers, usage, invalid, activeId, lastSwitch }:
   return (
     <div className="flex h-full flex-col gap-4 p-4">
       <h2 className="font-display text-sm font-semibold">Router</h2>
-      <ul className="flex flex-col gap-2">
-        {providers.map((p) => (
-          <li key={p.id} className="flex items-center justify-between text-sm">
-            <span>{p.name}</span>
-            <span className="text-muted-foreground">{stateText(p, usage, now, invalid, activeId)}</span>
+      <ol className="flex flex-col gap-2">
+        {withKeys.map((p, i) => (
+          <li key={p.id} className="flex items-center gap-2 rounded-md border border-border bg-popover px-3 py-2.5">
+            <span className="w-4 font-mono text-xs text-muted-foreground">{i + 1}</span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-sm font-semibold">{p.name}</span>
+              <span className="truncate font-mono text-xs text-muted-foreground">{p.model}</span>
+            </span>
+            <span className={`shrink-0 text-xs ${stateColor(p, usage, now, invalid, activeId)}`}>
+              {stateText(p, usage, now, invalid, activeId)}
+            </span>
           </li>
         ))}
-      </ul>
+      </ol>
+      {withoutKeys > 0 && <p className="text-xs text-muted-foreground">{`+${withoutKeys} without a key`}</p>}
 
       {lastSwitch && (
-        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-          <span className="font-medium">Last switch</span>
-          <span>{`${new Date(lastSwitch.at).toLocaleTimeString()} — ${lastSwitch.from}: ${lastSwitch.reason}`}</span>
+        <div className="flex flex-col gap-1 rounded-md border border-border bg-popover p-3 text-xs text-muted-foreground">
+          <span className="text-sm font-semibold text-foreground">Last fallback</span>
+          <span>{`${new Date(lastSwitch.at).toLocaleTimeString()} · ${lastSwitch.from}: ${lastSwitch.reason}`}</span>
         </div>
       )}
 
       <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <span className="font-medium">Today</span>
-        <span>{`${today.requests} requests · ${today.fallbacks} fallbacks`}</span>
+        <span className="text-sm font-semibold text-foreground">Today</span>
+        <span>{`Requests ${today.requests} · Fallbacks ${today.fallbacks}`}</span>
       </div>
     </div>
   );

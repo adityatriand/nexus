@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FolderOpen, Plus, Trash2 } from "lucide-react";
+import { BookOpen, FolderOpen, Plus, Settings as SettingsIcon, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { dayKey } from "@/features/router/router";
@@ -13,20 +13,26 @@ type Props = {
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
   onOpenProject: () => void;
+  onOpenSettings: (section?: string) => void;
 };
 
-export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete, onOpenProject }: Props) {
+const DAY_MS = 86_400_000;
+
+export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete, onOpenProject, onOpenSettings }: Props) {
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
-  const today = dayKey("local", Date.now());
+  const now = Date.now();
+  const today = dayKey("local", now);
+  const yesterday = dayKey("local", now - DAY_MS);
   const todays = sessions.filter((s) => dayKey("local", s.updated_at) === today);
-  const earlier = sessions.filter((s) => dayKey("local", s.updated_at) !== today);
+  const yesterdays = sessions.filter((s) => dayKey("local", s.updated_at) === yesterday);
+  const earlier = sessions.filter((s) => s.updated_at < now && dayKey("local", s.updated_at) !== today && dayKey("local", s.updated_at) !== yesterday);
 
   const group = (label: string, items: SessionSummary[]) =>
     items.length > 0 && (
       <div className="flex flex-col gap-1">
-        <h3 className="px-2 text-xs font-medium text-muted-foreground">{label}</h3>
+        <h3 className="px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{label}</h3>
         {items.map((s) => (
-          <div key={s.id} className="flex items-center gap-1">
+          <div key={s.id} className="group flex items-center gap-1">
             <button
               type="button"
               data-session-button
@@ -43,6 +49,7 @@ export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete,
               variant="ghost"
               size="icon-sm"
               aria-label={`Delete ${s.title || "session"}`}
+              className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
               onClick={() => setPendingDelete(s)}
             >
               <Trash2 />
@@ -53,25 +60,54 @@ export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete,
     );
 
   return (
-    <div className="flex h-full flex-col gap-3 p-2">
-      <Button type="button" className="h-10" title="New session (⌘N)" onClick={onNew}>
-        <Plus /> New session
-      </Button>
-      <Button type="button" variant="outline" className="h-10" onClick={onOpenProject}>
-        <FolderOpen /> Open project
-      </Button>
-      {project && (
-        <div className="rounded-md border border-border bg-muted/50 px-2 py-1.5 text-xs">
-          <p className="truncate font-medium">{project.name}</p>
-          <p className="truncate font-mono text-muted-foreground">{project.root}</p>
-        </div>
-      )}
-      <div className="flex flex-col gap-3 overflow-y-auto">
-        {group("Today", todays)}
-        {group("Earlier", earlier)}
+    <div className="flex h-full flex-col gap-4 p-2">
+      <div data-tauri-drag-region className="flex items-center gap-2 px-2 pt-[28px] pb-1">
+        <img src="/nexus-mark.svg" alt="" width={24} height={24} />
+        <span className="font-display text-lg font-semibold tracking-wide">nexus</span>
       </div>
 
-      <p className="mt-auto px-2 text-xs text-muted-foreground">Shortcuts: ⌘N new · ⌘K sessions · ⌘, settings</p>
+      <button
+        type="button"
+        onClick={onOpenProject}
+        className="flex min-h-11 items-center gap-2 rounded-md border border-border bg-popover px-3 py-2 text-left"
+      >
+        <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
+        {project ? (
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate text-sm font-semibold">{project.name}</span>
+            <span className="truncate font-mono text-xs text-muted-foreground">{project.root}</span>
+          </span>
+        ) : (
+          <span className="text-sm font-semibold">Open project</span>
+        )}
+      </button>
+
+      <Button type="button" className="h-11" title="New session (⌘N)" onClick={onNew}>
+        <Plus /> New session
+      </Button>
+
+      <nav aria-label="Sessions" className="flex flex-col gap-3 overflow-y-auto">
+        {group("Today", todays)}
+        {group("Yesterday", yesterdays)}
+        {group("Earlier", earlier)}
+      </nav>
+
+      <div className="mt-auto flex flex-col gap-1 border-t border-border pt-3">
+        <button
+          type="button"
+          onClick={() => onOpenSettings("skills")}
+          className="flex h-10 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+        >
+          <BookOpen className="size-4" /> Skills &amp; commands
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenSettings()}
+          className="flex h-10 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+        >
+          <SettingsIcon className="size-4" /> Settings
+        </button>
+      </div>
 
       <Dialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <DialogContent>

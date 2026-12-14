@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import type { ConfigView } from "@/lib/tauri";
 import { configAddProvider } from "@/lib/tauri";
 
@@ -99,15 +101,10 @@ export function AddProviderDialog({ open, onOpenChange, onAdded }: Props) {
               onChange={(e) => setContextTokens(Number(e.target.value))}
             />
           </div>
-          <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={nativeTools}
-              onChange={(e) => setNativeTools(e.target.checked)}
-              className="size-4"
-            />
+          <Label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+            <Switch checked={nativeTools} onCheckedChange={setNativeTools} />
             Native tool calls
-          </label>
+          </Label>
           <p className="text-sm text-muted-foreground">
             Any OpenAI-compatible /chat/completions endpoint. Local servers (Ollama, LM Studio) can use
             http://localhost — they usually accept any API key.

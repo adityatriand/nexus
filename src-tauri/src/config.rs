@@ -413,13 +413,8 @@ pub fn set_order(config: &mut Config, ids: &[String]) {
     config.providers = ordered;
 }
 
-#[derive(Serialize)]
-pub struct ImportResult {
-    pub imported: Vec<String>,
-    pub ignored: Vec<String>,
-}
-
-/// Lines `KEY=VALUE` (blank/# skipped, "export " and quotes stripped) mapped to known provider fields.
+/// Test helper for the opt-in live check: lines `KEY=VALUE` (blank/# skipped, "export " and quotes stripped) mapped to known provider fields.
+#[cfg(test)]
 pub fn parse_env(text: &str) -> (Vec<(String, String, String)>, Vec<String>) {
     let mut applied = Vec::new();
     let mut ignored = Vec::new();

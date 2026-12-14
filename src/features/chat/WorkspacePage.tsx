@@ -29,7 +29,9 @@ function newSession(): Session {
 
 export type WorkspaceHandle = { newSession: () => void; stop: () => void; isRunning: () => boolean };
 
-export const WorkspacePage = forwardRef<WorkspaceHandle>(function WorkspacePage(_props, ref) {
+type Props = { onOpenSettings: (section?: string) => void };
+
+export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function WorkspacePage({ onOpenSettings }, ref) {
   const { state, dispatch } = useChatStore();
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [usage, setUsage] = useState<Usage>({});
@@ -214,13 +216,12 @@ export const WorkspacePage = forwardRef<WorkspaceHandle>(function WorkspacePage(
     [commandAllowlist, dispatch, persistSession, project, providers, requestApproval, skills.skills, state.current, usage],
   );
 
-  const providersWithKeys = providers.filter((p) => p.has_key);
   const noneAvailable =
     state.current && pick(providers, usage, Date.now(), { invalid: invalidView, tried: new Set(), pinned: state.current.pinned_provider });
 
   return (
-    <div className="flex h-full flex-col lg:flex-row">
-      <aside className="w-full shrink-0 border-b border-border lg:w-56 lg:border-r lg:border-b-0">
+    <div className="flex h-full w-full">
+      <aside className="w-full shrink-0 border-r border-border bg-card lg:w-60">
         <Sidebar
           sessions={state.sessions}
           currentId={state.current?.id ?? null}
@@ -229,52 +230,41 @@ export const WorkspacePage = forwardRef<WorkspaceHandle>(function WorkspacePage(
           onOpen={handleOpen}
           onDelete={handleDelete}
           onOpenProject={handleOpenProject}
+          onOpenSettings={onOpenSettings}
         />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
+        <div data-tauri-drag-region className="h-[28px] shrink-0" />
         {state.current ? (
           <>
-            <header className="flex items-center justify-between gap-3 border-b border-border p-3">
-              <div className="flex items-center gap-2 overflow-hidden">
-                <h2 className="truncate font-display text-base font-semibold">{state.current.title || "New session"}</h2>
-                {project && (
-                  <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-                    {editsAllowedView ? "Edits allowed this session" : "Mode: Ask before edits"}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-col gap-1">
-                <label htmlFor="pin-provider" className="sr-only">
-                  Pin provider
-                </label>
-                <select
-                  id="pin-provider"
-                  className="h-10 rounded-md border border-input bg-transparent px-3 text-sm"
-                  value={state.current.pinned_provider ?? ""}
-                  onChange={(e) => handlePinChange(e.target.value || null)}
-                >
-                  <option value="">Auto (router)</option>
-                  {providersWithKeys.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <header className="flex flex-wrap items-center gap-3 border-b border-border px-6 py-3.5">
+              <h2 className="flex-1 truncate font-display text-base font-semibold">{state.current.title || "New session"}</h2>
+              {project && (
+                <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-popover px-2.5 py-1 text-xs text-muted-foreground">
+                  <span className={`size-2 rounded-full ${editsAllowedView ? "bg-success" : "bg-primary"}`} />
+                  {editsAllowedView ? "Edits allowed this session" : "Mode: Ask before edits"}
+                </span>
+              )}
             </header>
-            {projectError && <p className="px-3 pt-2 text-sm text-destructive">{projectError}</p>}
+            {projectError && <p className="px-6 pt-2 text-sm text-destructive">{projectError}</p>}
             <div className="flex-1 overflow-y-auto">
               <MessageList messages={state.current.messages} streamingId={streamingId} onToolDecision={handleToolDecision} />
             </div>
             {noneAvailable?.provider === null && !sending && (
-              <p className="px-3 text-sm text-muted-foreground">{noProviderMessage(noneAvailable.until)}</p>
+              <p className="px-6 text-sm text-muted-foreground">{noProviderMessage(noneAvailable.until)}</p>
             )}
             <Composer
               disabled={sending || noneAvailable?.provider === null}
               sending={sending}
               projectRoot={project?.root ?? null}
               skills={skills}
+              messages={state.current.messages}
+              providers={providers}
+              usage={usage}
+              invalid={invalidView}
+              pinnedProvider={state.current.pinned_provider}
+              onPinChange={handlePinChange}
               onSend={handleSend}
               onStop={handleStop}
             />
@@ -286,7 +276,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle>(function WorkspacePage(
         )}
       </div>
 
-      <aside className="w-full shrink-0 border-t border-border lg:w-72 lg:border-t-0 lg:border-l">
+      <aside className="w-full shrink-0 border-l border-border bg-card lg:w-72">
         <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} />
       </aside>
     </div>

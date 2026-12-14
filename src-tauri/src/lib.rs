@@ -248,34 +248,6 @@ fn config_set_order(
 }
 
 #[tauri::command]
-fn config_import_env(
-    path: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<config::ImportResult, String> {
-    let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
-    if metadata.len() > 64 * 1024 {
-        return Err("file too large".to_string());
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let (entries, ignored) = config::parse_env(&text);
-    let mut cfg = state.config.lock().unwrap();
-    let mut imported = Vec::new();
-    for (provider_id, field, value) in entries {
-        let mut patch = config::ProviderPatch::default();
-        match field.as_str() {
-            "key" => patch.api_key = Some(value),
-            "account_id" => patch.account_id = Some(value),
-            _ => continue,
-        }
-        if config::apply_patch(&mut cfg, &provider_id, patch).is_ok() {
-            imported.push(format!("{} {}", provider_id, field));
-        }
-    }
-    config::save(&state.path, &cfg)?;
-    Ok(config::ImportResult { imported, ignored })
-}
-
-#[tauri::command]
 async fn llm_models(
     provider_id: String,
     state: tauri::State<'_, AppState>,
@@ -410,7 +382,6 @@ pub fn run() {
             config_set_order,
             config_add_provider,
             config_remove_provider,
-            config_import_env,
             llm_models,
             llm_test,
             llm_chat,

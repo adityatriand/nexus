@@ -23,19 +23,35 @@ const markdownComponents = {
   },
 };
 
+// A typed slash command keeps its "/name" highlighted, same as the composer.
+function UserContent({ display }: { display: string }) {
+  const firstSpace = display.indexOf(" ");
+  if (!display.startsWith("/") || firstSpace === -1) return <>{display}</>;
+  return (
+    <>
+      <span className="font-mono text-primary">{display.slice(0, firstSpace)}</span>
+      {display.slice(firstSpace)}
+    </>
+  );
+}
+
 function AssistantBubble({ message, streaming }: { message: ChatMessage; streaming: boolean }) {
   return (
     <div className="flex max-w-[75ch] flex-col gap-1">
       {message.provider && (
-        <span className="font-mono text-xs text-muted-foreground">
-          {message.provider}
-          {message.model ? ` / ${message.model}` : ""}
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground">Nexus</span>
+          <span>·</span>
+          <span className="font-mono">
+            {message.provider}
+            {message.model ? ` / ${message.model}` : ""}
+          </span>
         </span>
       )}
       {message.switches?.map((sw, i) => (
         <span key={i} className="text-xs text-warning">{`${sw.from} busy (${sw.reason}) → next provider`}</span>
       ))}
-      <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm">
+      <div className="text-sm leading-relaxed">
         <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
           {message.content}
         </Markdown>
@@ -59,10 +75,12 @@ export function MessageList({ messages, streamingId, onToolDecision }: Props) {
         if (m.role === "user") {
           return (
             <div key={m.id} className="flex justify-end">
-              <div className="max-w-[75ch] rounded-lg bg-primary px-4 py-3 text-sm text-primary-foreground">
+              <div className="max-w-[75ch] rounded-xl rounded-br-sm bg-[#1F2A44] px-4 py-3 text-sm text-foreground">
                 {m.display ? (
                   <details>
-                    <summary className="cursor-pointer">{m.display}</summary>
+                    <summary className="cursor-pointer">
+                      <UserContent display={m.display} />
+                    </summary>
                     <pre className="mt-2 max-h-60 overflow-auto font-mono text-xs whitespace-pre-wrap">{m.content}</pre>
                   </details>
                 ) : (

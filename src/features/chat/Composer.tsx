@@ -1,10 +1,14 @@
 import { useId, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Paperclip, X } from "lucide-react";
+import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
+import { Textarea } from "@/components/ui/textarea";
+import { estimateTokens } from "@/features/agent/compact";
+import { pick, type Usage } from "@/features/router/router";
 import { expandCommand, parseSlash } from "@/features/skills/slash";
 import { SlashMenu } from "@/features/skills/SlashMenu";
-import type { SkillList, SkillMeta } from "@/lib/tauri";
+import type { ChatMessage, ProviderView, SkillList, SkillMeta } from "@/lib/tauri";
 import { fsRead, skillsRead } from "@/lib/tauri";
 
 type Attachment = { path: string; text: string };
@@ -14,6 +18,12 @@ type Props = {
   sending: boolean;
   projectRoot: string | null;
   skills: SkillList;
+  messages: ChatMessage[];
+  providers: ProviderView[];
+  usage: Usage;
+  invalid: Set<string>;
+  pinnedProvider: string | null;
+  onPinChange: (providerId: string | null) => void;
   onSend: (content: string, display?: string) => void;
   onStop: () => void;
 };
@@ -58,7 +68,25 @@ async function expandForSend(typed: string, skills: SkillList): Promise<{ conten
   }
 }
 
-export function Composer({ disabled, sending, projectRoot, skills, onSend, onStop }: Props) {
+function formatK(n: number): string {
+  if (n < 1000) return String(n);
+  return `${(n / 1000).toFixed(1)}k`;
+}
+
+export function Composer({
+  disabled,
+  sending,
+  projectRoot,
+  skills,
+  messages,
+  providers,
+  usage,
+  invalid,
+  pinnedProvider,
+  onPinChange,
+  onSend,
+  onStop,
+}: Props) {
   const [text, setText] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -71,6 +99,16 @@ export function Composer({ disabled, sending, projectRoot, skills, onSend, onSto
   const menuItems = dismissed || prefix === null ? [] : filterItems(skills, prefix);
   const menuOpen = menuItems.length > 0;
   const clampedActive = Math.min(activeIndex, menuItems.length - 1);
+
+  const providersWithKeys = providers.filter((p) => p.has_key);
+  const modelOptions = [
+    { value: "", label: "Auto (router)" },
+    ...providersWithKeys.map((p) => ({ value: p.id, label: p.name, hint: p.model })),
+  ];
+
+  const firstAvailable = pick(providers, usage, Date.now(), { invalid, tried: new Set(), pinned: null });
+  const contextTokens = firstAvailable.provider?.context_tokens ?? providers[0]?.context_tokens ?? 32000;
+  const usedTokens = estimateTokens([...messages.map((m) => ({ content: m.content })), { content: text }]);
 
   const pickItem = (item: SkillMeta) => {
     const firstSpace = text.indexOf(" ");
@@ -112,9 +150,9 @@ export function Composer({ disabled, sending, projectRoot, skills, onSend, onSto
   };
 
   return (
-    <div className="flex flex-col gap-2 border-t border-border p-3">
+    <div className="mx-auto w-full max-w-[880px] p-3">
       {attachments.length > 0 && (
-        <ul className="flex flex-wrap gap-2">
+        <ul className="mb-2 flex flex-wrap gap-2">
           {attachments.map((a, i) => (
             <li key={a.path}>
               <details className="rounded-md border border-border bg-muted/50 px-2 py-1 text-xs">
@@ -138,18 +176,18 @@ export function Composer({ disabled, sending, projectRoot, skills, onSend, onSto
           ))}
         </ul>
       )}
-      {attachError && <p className="text-xs text-destructive">{attachError}</p>}
-      {menuOpen && <SlashMenu id={menuId} items={menuItems} activeIndex={clampedActive} onPick={pickItem} />}
-      <div className="flex items-end gap-2">
-        <Button type="button" variant="outline" className="h-10" disabled={disabled || !projectRoot} onClick={addFile}>
-          <Paperclip /> Add file
-        </Button>
+      {attachError && <p className="mb-2 text-xs text-destructive">{attachError}</p>}
+
+      <div className="flex flex-col gap-2.5 rounded-xl border border-input bg-card p-3">
+        {menuOpen && <SlashMenu id={menuId} items={menuItems} activeIndex={clampedActive} onPick={pickItem} />}
         <label htmlFor="composer" className="sr-only">
-          Message
+          Message Nexus
         </label>
-        <textarea
+        <Textarea
           id="composer"
-          className="min-h-10 flex-1 resize-none rounded-md border border-input bg-transparent p-3 text-sm"
+          rows={2}
+          placeholder="Ask about this repo, or type / for skills and commands"
+          className="min-h-10 resize-none border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           value={text}
           disabled={disabled}
           role="combobox"
@@ -193,15 +231,51 @@ export function Composer({ disabled, sending, projectRoot, skills, onSend, onSto
             }
           }}
         />
-        {sending ? (
-          <Button type="button" variant="outline" className="h-10" onClick={onStop}>
-            Stop
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 bg-popover text-xs"
+            disabled={disabled || !projectRoot}
+            onClick={addFile}
+          >
+            <Paperclip /> Add file
           </Button>
-        ) : (
-          <Button type="button" className="h-10" disabled={disabled} onClick={send}>
-            Send
-          </Button>
-        )}
+          <Combobox
+            className="h-8 w-auto bg-popover text-xs"
+            aria-label="Pin provider"
+            prefix="Model:"
+            value={pinnedProvider ?? ""}
+            onChange={(next) => onPinChange(next || null)}
+            options={modelOptions}
+            placeholder="Auto (router)"
+          />
+          <span className="text-xs text-muted-foreground">{`Context ${formatK(usedTokens)} / ${formatK(contextTokens)}`}</span>
+          {sending ? (
+            <Button
+              type="button"
+              size="icon-lg"
+              variant="outline"
+              className="ml-auto rounded-lg"
+              aria-label="Stop"
+              onClick={onStop}
+            >
+              <Square className="fill-current" />
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="icon-lg"
+              className="ml-auto rounded-lg"
+              aria-label="Send"
+              disabled={disabled || !text.trim()}
+              onClick={send}
+            >
+              <ArrowUp />
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );

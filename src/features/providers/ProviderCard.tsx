@@ -1,8 +1,11 @@
 import { useState } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ChevronDown, GripVertical } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import type { ProviderPatch, ProviderView, TestResult } from "@/lib/tauri";
 import { llmModels, llmTest } from "@/lib/tauri";
 
@@ -10,26 +13,27 @@ type Props = {
   provider: ProviderView;
   isFirst: boolean;
   isLast: boolean;
-  onMoveUp: () => void;
-  onMoveDown: () => void;
+  onMove: (direction: -1 | 1) => void;
+  onDragStart: () => void;
+  onDragOver: () => void;
+  onDrop: () => void;
   onPatch: (patch: ProviderPatch) => Promise<void>;
   onRemove: () => Promise<void>;
 };
 
-function statusColor(result: TestResult) {
-  if (result.ok) return "text-success";
-  if (result.status >= 400 && result.status < 500) return "text-warning";
-  return "text-destructive";
+function statusLabel(result: TestResult): { text: string; className: string } {
+  if (result.ok) return { text: "connected", className: "text-success" };
+  if (result.status === 401 || result.status === 403) return { text: "invalid key", className: "text-destructive" };
+  if (result.status === 429) return { text: "rate-limited", className: "text-warning" };
+  return { text: `HTTP ${result.status}`, className: "text-destructive" };
 }
 
-export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, onPatch, onRemove }: Props) {
+export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, onDragOver, onDrop, onPatch, onRemove }: Props) {
+  const [expanded, setExpanded] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [keyInput, setKeyInput] = useState("");
-  const [modelInput, setModelInput] = useState(provider.model);
-  const [accountInput, setAccountInput] = useState(provider.account_id ?? "");
   const [models, setModels] = useState<string[]>([]);
   const [modelsBusy, setModelsBusy] = useState(false);
-  const [modelsError, setModelsError] = useState("");
   const [testBusy, setTestBusy] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testError, setTestError] = useState("");
@@ -45,21 +49,12 @@ export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, 
     await onPatch({ api_key: "" });
   };
 
-  const saveModel = async () => {
-    if (modelInput.trim() && modelInput !== provider.model) await onPatch({ model: modelInput });
-  };
-
-  const saveAccountId = async () => {
-    if (accountInput !== (provider.account_id ?? "")) await onPatch({ account_id: accountInput });
-  };
-
   const loadModels = async () => {
     setModelsBusy(true);
-    setModelsError("");
     try {
       setModels(await llmModels(provider.id));
-    } catch (e) {
-      setModelsError(String(e));
+    } catch {
+      setModels([]);
     } finally {
       setModelsBusy(false);
     }
@@ -77,76 +72,54 @@ export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, 
     }
   };
 
-  const modelListId = `${provider.id}-models`;
+  const status = testResult ? statusLabel(testResult) : null;
 
   return (
-    <article className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="font-display text-base font-semibold">{provider.name}</h3>
-          <p className="text-sm text-muted-foreground">{provider.note}</p>
+    <article
+      draggable
+      onDragStart={onDragStart}
+      onDragOver={(e) => {
+        e.preventDefault();
+        onDragOver();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDrop();
+      }}
+      className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3.5"
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          aria-label={`Reorder ${provider.name} (Alt+Up/Down to move)`}
+          className="shrink-0 cursor-grab text-muted-foreground active:cursor-grabbing"
+          onKeyDown={(e) => {
+            if (!e.altKey) return;
+            if (e.key === "ArrowUp" && !isFirst) {
+              e.preventDefault();
+              onMove(-1);
+            } else if (e.key === "ArrowDown" && !isLast) {
+              e.preventDefault();
+              onMove(1);
+            }
+          }}
+        >
+          <GripVertical className="size-4" />
+        </button>
+
+        <div className="flex w-44 shrink-0 flex-col">
+          <span className="text-sm font-semibold">{provider.name}</span>
+          <span className="text-xs text-muted-foreground">{provider.note}</span>
         </div>
-        <div className="flex gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-lg"
-            aria-label={`Move ${provider.name} up`}
-            disabled={isFirst}
-            onClick={onMoveUp}
-          >
-            <ArrowUp />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-lg"
-            aria-label={`Move ${provider.name} down`}
-            disabled={isLast}
-            onClick={onMoveDown}
-          >
-            <ArrowDown />
-          </Button>
-          {provider.id.startsWith("custom-") && (
-            <Button type="button" variant="outline" size="sm" className="h-10" onClick={() => setConfirmRemove(true)}>
-              Remove
-            </Button>
-          )}
-        </div>
-      </div>
 
-      <label className="flex h-10 w-fit cursor-pointer items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={provider.enabled}
-          onChange={(e) => void onPatch({ enabled: e.target.checked })}
-          className="size-4"
-        />
-        Enabled
-      </label>
-
-      <div className="flex flex-col gap-1">
-        <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={provider.native_tools}
-            onChange={(e) => void onPatch({ native_tools: e.target.checked })}
-            className="size-4"
-          />
-          Native tool calls
-        </label>
-        <p className="text-sm text-muted-foreground">Off = Nexus uses a text format for this model</p>
-      </div>
-
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="flex flex-col gap-1">
-          <label htmlFor={`${provider.id}-key`} className="text-sm text-muted-foreground">
+        <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
+          <Label htmlFor={`${provider.id}-key`} className="text-xs text-muted-foreground">
             API key
-          </label>
+          </Label>
           <Input
             id={`${provider.id}-key`}
             type="password"
-            className="h-10 w-64"
+            className="h-9 font-mono text-sm"
             placeholder={provider.key_hint ?? "Paste API key"}
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}
@@ -156,64 +129,71 @@ export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, 
             }}
           />
         </div>
-        {provider.has_key && (
-          <Button type="button" variant="outline" size="sm" className="h-10" onClick={clearKey}>
-            Clear
-          </Button>
-        )}
-      </div>
 
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="flex flex-col gap-1">
-          <label htmlFor={`${provider.id}-model`} className="text-sm text-muted-foreground">
-            Model
-          </label>
-          <Input
+        <div className="flex w-60 shrink-0 flex-col gap-1">
+          <Label htmlFor={`${provider.id}-model`} className="text-xs text-muted-foreground">
+            Coding model
+          </Label>
+          <Combobox
             id={`${provider.id}-model`}
-            list={modelListId}
-            className="h-10 w-64"
-            value={modelInput}
-            onChange={(e) => setModelInput(e.target.value)}
-            onBlur={saveModel}
-          />
-          <datalist id={modelListId}>
-            {models.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-        </div>
-        <Button type="button" variant="secondary" className="h-10" disabled={modelsBusy} onClick={loadModels}>
-          {modelsBusy ? "Loading…" : "Load models"}
-        </Button>
-        {modelsError && <span className="text-sm text-destructive">{modelsError}</span>}
-      </div>
-
-      {provider.needs_account_id && (
-        <div className="flex flex-col gap-1">
-          <label htmlFor={`${provider.id}-account`} className="text-sm text-muted-foreground">
-            Account ID
-          </label>
-          <Input
-            id={`${provider.id}-account`}
-            className="h-10 w-64"
-            value={accountInput}
-            onChange={(e) => setAccountInput(e.target.value)}
-            onBlur={saveAccountId}
+            aria-label={`${provider.name} coding model`}
+            className="h-9 w-full"
+            value={provider.model}
+            onChange={(next) => void onPatch({ model: next })}
+            onOpen={loadModels}
+            loading={modelsBusy}
+            allowCustom
+            options={models.map((m) => ({ value: m, label: m }))}
+            placeholder="Model id"
+            emptyText="No models found. Type to use a custom id."
           />
         </div>
-      )}
 
-      <div className="flex items-center gap-3">
-        <Button type="button" className="h-10" disabled={!provider.has_key || testBusy} onClick={runTest}>
+        {status && <span className={`shrink-0 text-xs ${status.className}`}>{status.text}</span>}
+        {testError && <span className="shrink-0 text-xs text-destructive">{testError}</span>}
+
+        <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" disabled={!provider.has_key || testBusy} onClick={runTest}>
           {testBusy ? "Testing…" : "Test"}
         </Button>
-        {testResult && (
-          <span className={statusColor(testResult)}>
-            {`HTTP ${testResult.status} · ${testResult.latency_ms}ms${testResult.message ? ` · ${testResult.message}` : ""}`}
-          </span>
-        )}
-        {testError && <span className="text-sm text-destructive">{testError}</span>}
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-expanded={expanded}
+          aria-label={expanded ? "Fewer options" : "More options"}
+          className="shrink-0"
+          onClick={() => setExpanded((e) => !e)}
+        >
+          <ChevronDown className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
+        </Button>
       </div>
+
+      {expanded && (
+        <div className="flex flex-wrap items-start gap-6 border-t border-border pt-3">
+          <Label className="flex cursor-pointer items-center gap-2 text-sm">
+            <Switch checked={provider.enabled} onCheckedChange={(checked) => void onPatch({ enabled: checked })} />
+            Enabled
+          </Label>
+          <div className="flex flex-col gap-1">
+            <Label className="flex cursor-pointer items-center gap-2 text-sm">
+              <Switch checked={provider.native_tools} onCheckedChange={(checked) => void onPatch({ native_tools: checked })} />
+              Native tool calls
+            </Label>
+            <p className="text-xs text-muted-foreground">Off = Nexus uses a text format for this model</p>
+          </div>
+          {provider.has_key && (
+            <Button type="button" variant="outline" size="sm" className="h-9" onClick={clearKey}>
+              Clear key
+            </Button>
+          )}
+          {provider.id.startsWith("custom-") && (
+            <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setConfirmRemove(true)}>
+              Remove
+            </Button>
+          )}
+        </div>
+      )}
 
       <Dialog open={confirmRemove} onOpenChange={setConfirmRemove}>
         <DialogContent>

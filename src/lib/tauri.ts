@@ -31,8 +31,6 @@ export type ProviderPatch = {
   native_tools?: boolean;
 };
 
-export type ImportResult = { imported: string[]; ignored: string[] };
-
 export type TestResult = { ok: boolean; status: number; latency_ms: number; message: string };
 
 export type ChatResult = { status: number; retry_after_s: number | null; error: string | null };
@@ -82,10 +80,6 @@ export function configAddProvider(provider: NewProvider): Promise<ConfigView> {
 
 export function configRemoveProvider(id: string): Promise<ConfigView> {
   return invoke("config_remove_provider", { id });
-}
-
-export function configImportEnv(path: string): Promise<ImportResult> {
-  return invoke("config_import_env", { path });
 }
 
 export function llmModels(providerId: string): Promise<string[]> {
