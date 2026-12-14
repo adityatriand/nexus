@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
 import { noProviderMessage, runAgentLoop } from "@/features/agent/loop";
@@ -27,7 +27,9 @@ function newSession(): Session {
   return { id: crypto.randomUUID(), title: "", created_at: now, updated_at: now, pinned_provider: null, project_root: null, messages: [] };
 }
 
-export function WorkspacePage() {
+export type WorkspaceHandle = { newSession: () => void; stop: () => void; isRunning: () => boolean };
+
+export const WorkspacePage = forwardRef<WorkspaceHandle>(function WorkspacePage(_props, ref) {
   const { state, dispatch } = useChatStore();
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [usage, setUsage] = useState<Usage>({});
@@ -161,6 +163,12 @@ export function WorkspacePage() {
     if (requestIdRef.current) await llmCancel(requestIdRef.current);
   }, []);
 
+  useImperativeHandle(ref, () => ({ newSession: handleNew, stop: handleStop, isRunning: () => sending }), [
+    handleNew,
+    handleStop,
+    sending,
+  ]);
+
   const handleSend = useCallback(
     async (content: string, display?: string) => {
       const session = state.current;
@@ -283,4 +291,4 @@ export function WorkspacePage() {
       </aside>
     </div>
   );
-}
+});

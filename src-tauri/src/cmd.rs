@@ -86,8 +86,9 @@ pub async fn run(
 
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
-    let mut stdout_lines = BufReader::new(stdout).lines();
-    let mut stderr_lines = BufReader::new(stderr).lines();
+    // split on bytes, not lines(): a non-UTF-8 byte would end lines() and stop draining the pipe until the child blocks
+    let mut stdout_lines = BufReader::new(stdout).split(b'\n');
+    let mut stderr_lines = BufReader::new(stderr).split(b'\n');
     let mut stdout_done = false;
     let mut stderr_done = false;
 
@@ -97,30 +98,34 @@ pub async fn run(
     let mut timed_out = false;
     let mut cancelled = false;
 
+    // an interval keeps ticking under steady output; a fresh sleep per loop never fired while lines kept arriving
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
     loop {
         if stdout_done && stderr_done {
             break;
         }
         tokio::select! {
-            line = stdout_lines.next_line(), if !stdout_done => {
+            line = stdout_lines.next_segment(), if !stdout_done => {
                 match line {
-                    Ok(Some(l)) => {
+                    Ok(Some(seg)) => {
+                        let l = String::from_utf8_lossy(&seg).trim_end_matches('\r').to_string();
                         on_line(l.clone());
                         push_tail(&mut tail, &mut dropped, l);
                     }
                     _ => stdout_done = true,
                 }
             }
-            line = stderr_lines.next_line(), if !stderr_done => {
+            line = stderr_lines.next_segment(), if !stderr_done => {
                 match line {
-                    Ok(Some(l)) => {
+                    Ok(Some(seg)) => {
+                        let l = String::from_utf8_lossy(&seg).trim_end_matches('\r').to_string();
                         on_line(l.clone());
                         push_tail(&mut tail, &mut dropped, l);
                     }
                     _ => stderr_done = true,
                 }
             }
-            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+            _ = tick.tick() => {
                 if cancel.load(Ordering::Relaxed) {
                     cancelled = true;
                     break;
@@ -156,6 +161,33 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn steady_output_still_times_out() {
+        let root = std::env::temp_dir();
+        let started = std::time::Instant::now();
+        let r = run(&root, "yes", 1, Arc::new(AtomicBool::new(false)), |_| {})
+            .await
+            .unwrap();
+        assert!(r.timed_out);
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    }
+
+    #[tokio::test]
+    async fn non_utf8_output_keeps_draining() {
+        let root = std::env::temp_dir();
+        let r = run(
+            &root,
+            "printf '\\377\\n'; seq 1 100000",
+            30,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.code, Some(0));
+        assert!(r.tail.ends_with("100000"));
+    }
 
     fn temp_root() -> std::path::PathBuf {
         std::env::temp_dir()

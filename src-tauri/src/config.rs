@@ -226,8 +226,14 @@ pub struct ConfigView {
 fn key_hint(key: &str) -> Option<String> {
     if key.is_empty() {
         None
-    } else if key.len() > 12 {
-        Some(format!("{}…{}", &key[..4], &key[key.len() - 4..]))
+    } else if key.chars().count() > 12 {
+        // by chars, not bytes: a non-ASCII character in a pasted key must not panic while the config lock is held
+        let c: Vec<char> = key.chars().collect();
+        Some(format!(
+            "{}…{}",
+            c[..4].iter().collect::<String>(),
+            c[c.len() - 4..].iter().collect::<String>()
+        ))
     } else {
         Some("••••".to_string())
     }
@@ -314,6 +320,87 @@ pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Resul
 }
 
 /// ids not listed in `ids` keep their relative order, appended at the end.
+#[derive(Deserialize)]
+pub struct NewProvider {
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub native_tools: bool,
+    pub context_tokens: u32,
+}
+
+/// Adds a custom OpenAI-compatible provider and returns its id.
+pub fn add_custom(config: &mut Config, np: NewProvider) -> Result<String, String> {
+    let name = np.name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err("name must be 1–40 characters".to_string());
+    }
+    let base_url = np.base_url.trim().trim_end_matches('/').to_string();
+    // plain http would send the key unencrypted, so only local servers (Ollama, LM Studio) may use it
+    let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| {
+        base_url == *p
+            || base_url.starts_with(&format!("{p}:"))
+            || base_url.starts_with(&format!("{p}/"))
+    });
+    if !(base_url.starts_with("https://") || local) {
+        return Err(
+            "base URL must start with https:// (or http://localhost for a local server)"
+                .to_string(),
+        );
+    }
+    let model = np.model.trim();
+    if model.is_empty() {
+        return Err("model is required".to_string());
+    }
+    if !(1024..=2_000_000).contains(&np.context_tokens) {
+        return Err("context size must be between 1,024 and 2,000,000 tokens".to_string());
+    }
+    let mut slug = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let base_id = format!("custom-{}", slug.trim_matches('-'));
+    let mut id = base_id.clone();
+    let mut n = 2;
+    while config.providers.iter().any(|p| p.id == id) {
+        id = format!("{base_id}-{n}");
+        n += 1;
+    }
+    config.providers.push(ProviderConfig {
+        id: id.clone(),
+        name: name.to_string(),
+        base_url,
+        api_key: String::new(),
+        enabled: true,
+        model: model.to_string(),
+        account_id: None,
+        rpm: None,
+        daily: None,
+        monthly: None,
+        context_tokens: np.context_tokens,
+        native_tools: np.native_tools,
+        extra_models: Vec::new(),
+        note: "Custom OpenAI-compatible endpoint".to_string(),
+    });
+    Ok(id)
+}
+
+pub fn remove_custom(config: &mut Config, id: &str) -> Result<(), String> {
+    if !id.starts_with("custom-") {
+        return Err("built-in providers can't be removed".to_string());
+    }
+    let before = config.providers.len();
+    config.providers.retain(|p| p.id != id);
+    if config.providers.len() == before {
+        return Err("unknown provider".to_string());
+    }
+    Ok(())
+}
+
 pub fn set_order(config: &mut Config, ids: &[String]) {
     let mut remaining = std::mem::take(&mut config.providers);
     let mut ordered = Vec::with_capacity(remaining.len());
@@ -390,6 +477,54 @@ pub fn parse_env(text: &str) -> (Vec<(String, String, String)>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_hint_non_ascii_does_not_panic() {
+        assert_eq!(
+            key_hint("\u{200b}abcdefghijklmnop").unwrap(),
+            "\u{200b}abc…mnop"
+        );
+    }
+
+    fn np(name: &str, url: &str) -> NewProvider {
+        NewProvider {
+            name: name.into(),
+            base_url: url.into(),
+            model: "m".into(),
+            native_tools: true,
+            context_tokens: 32000,
+        }
+    }
+
+    #[test]
+    fn add_custom_validates_and_makes_unique_ids() {
+        let mut c = default_config();
+        assert_eq!(
+            add_custom(&mut c, np("My LLM", "https://api.example.com/v1/")).unwrap(),
+            "custom-my-llm"
+        );
+        assert_eq!(
+            add_custom(&mut c, np("My LLM", "https://x.example.com")).unwrap(),
+            "custom-my-llm-2"
+        );
+        assert_eq!(
+            c.providers.last().unwrap().base_url,
+            "https://x.example.com"
+        );
+        assert!(add_custom(&mut c, np("Ollama", "http://localhost:11434/v1")).is_ok());
+        assert!(add_custom(&mut c, np("Bad", "http://example.com")).is_err());
+        assert!(add_custom(&mut c, np("Sneaky", "http://localhost.evil.com")).is_err());
+        assert!(add_custom(&mut c, np("", "https://a.b")).is_err());
+    }
+
+    #[test]
+    fn remove_custom_refuses_builtins() {
+        let mut c = default_config();
+        assert!(remove_custom(&mut c, "groq").is_err());
+        let id = add_custom(&mut c, np("X", "https://a.b")).unwrap();
+        assert!(remove_custom(&mut c, &id).is_ok());
+        assert!(c.providers.iter().all(|p| p.id != id));
+    }
 
     #[test]
     fn save_sets_mode_600() {

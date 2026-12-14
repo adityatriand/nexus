@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
+import { AddProviderDialog } from "@/features/providers/AddProviderDialog";
 import { Playground } from "@/features/providers/Playground";
 import { ProviderCard } from "@/features/providers/ProviderCard";
 import type { ConfigView, ImportResult, ProviderPatch } from "@/lib/tauri";
-import { configGet, configImportEnv, configSetOrder, configSetProvider } from "@/lib/tauri";
+import { configGet, configImportEnv, configRemoveProvider, configSetOrder, configSetProvider } from "@/lib/tauri";
 
 export function ProvidersPage() {
   const [config, setConfig] = useState<ConfigView | null>(null);
   const [error, setError] = useState("");
   const [importBusy, setImportBusy] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -65,6 +67,15 @@ export function ProvidersPage() {
     }
   }, []);
 
+  const remove = useCallback(async (id: string) => {
+    try {
+      setConfig(await configRemoveProvider(id));
+      setError("");
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
   return (
     <section className="flex flex-col gap-4 p-6">
       <header className="flex flex-col gap-1">
@@ -80,8 +91,13 @@ export function ProvidersPage() {
         <Button type="button" variant="secondary" className="h-10" disabled={importBusy} onClick={handleImport}>
           {importBusy ? "Importing…" : "Import from .env file"}
         </Button>
+        <Button type="button" variant="outline" className="h-10" onClick={() => setAddOpen(true)}>
+          Add custom provider
+        </Button>
         <p className="text-xs text-muted-foreground">Hidden files show with ⌘⇧. in the picker.</p>
       </div>
+
+      <AddProviderDialog open={addOpen} onOpenChange={setAddOpen} onAdded={setConfig} />
 
       {importResult && (
         <p className="text-sm text-muted-foreground">
@@ -105,6 +121,7 @@ export function ProvidersPage() {
             onMoveUp={() => move(provider.id, -1)}
             onMoveDown={() => move(provider.id, 1)}
             onPatch={(p) => patch(provider.id, p)}
+            onRemove={() => remove(provider.id)}
           />
         ))}
       </div>

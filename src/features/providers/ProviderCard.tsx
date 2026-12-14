@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { ProviderPatch, ProviderView, TestResult } from "@/lib/tauri";
 import { llmModels, llmTest } from "@/lib/tauri";
@@ -12,6 +13,7 @@ type Props = {
   onMoveUp: () => void;
   onMoveDown: () => void;
   onPatch: (patch: ProviderPatch) => Promise<void>;
+  onRemove: () => Promise<void>;
 };
 
 function statusColor(result: TestResult) {
@@ -20,7 +22,8 @@ function statusColor(result: TestResult) {
   return "text-destructive";
 }
 
-export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, onPatch }: Props) {
+export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, onPatch, onRemove }: Props) {
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [keyInput, setKeyInput] = useState("");
   const [modelInput, setModelInput] = useState(provider.model);
   const [accountInput, setAccountInput] = useState(provider.account_id ?? "");
@@ -104,6 +107,11 @@ export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, 
           >
             <ArrowDown />
           </Button>
+          {provider.id.startsWith("custom-") && (
+            <Button type="button" variant="outline" size="sm" className="h-10" onClick={() => setConfirmRemove(true)}>
+              Remove
+            </Button>
+          )}
         </div>
       </div>
 
@@ -206,6 +214,30 @@ export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, 
         )}
         {testError && <span className="text-sm text-destructive">{testError}</span>}
       </div>
+
+      <Dialog open={confirmRemove} onOpenChange={setConfirmRemove}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove {provider.name}?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">This can't be undone. The key for this provider is deleted too.</p>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setConfirmRemove(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={async () => {
+                await onRemove();
+                setConfirmRemove(false);
+              }}
+            >
+              Remove
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </article>
   );
 }

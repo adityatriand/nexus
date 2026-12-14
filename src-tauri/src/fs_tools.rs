@@ -156,6 +156,20 @@ pub struct ReadResult {
     pub total_lines: usize,
 }
 
+/// `.env`, `.env.local`, `prod.env`… but not `.env.example` / `.sample` / `.template`.
+fn is_secret_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let is_env = name == ".env" || name.starts_with(".env.") || name.ends_with(".env");
+    is_env
+        && ![".example", ".sample", ".template"]
+            .iter()
+            .any(|s| name.ends_with(s))
+}
+
 pub fn read(
     root: &Path,
     path: &str,
@@ -163,6 +177,9 @@ pub fn read(
     end: Option<usize>,
 ) -> Result<ReadResult, String> {
     let real = resolve(root, path)?;
+    if is_secret_file(&real) {
+        return Err("refused: .env files hold secrets and are never sent to a model".to_string());
+    }
     let meta = fs::metadata(&real).map_err(|e| e.to_string())?;
     if meta.len() > MAX_FILE_BYTES {
         return Err("file too large".to_string());
@@ -356,7 +373,12 @@ pub fn write_preview(root: &Path, path: &str, content: &str) -> Result<Preview, 
 
 pub fn apply(root: &Path, path: &str, content: &str, expected_hash: &str) -> Result<(), String> {
     let real = resolve(root, path)?;
-    let current = fs::read_to_string(&real).unwrap_or_default();
+    // only a missing file counts as empty; an unreadable or binary file must not match sha("") and get overwritten
+    let current = match fs::read_to_string(&real) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
     if sha(&current) != expected_hash {
         return Err("file changed since the preview; preview again".to_string());
     }
@@ -369,6 +391,25 @@ pub fn apply(root: &Path, path: &str, content: &str, expected_hash: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_files_refused_examples_allowed() {
+        assert!(is_secret_file(Path::new("/p/.env")));
+        assert!(is_secret_file(Path::new("/p/.env.local")));
+        assert!(is_secret_file(Path::new("/p/.llm.env")));
+        assert!(!is_secret_file(Path::new("/p/.env.example")));
+        assert!(!is_secret_file(Path::new("/p/env.ts")));
+    }
+
+    #[test]
+    fn apply_refuses_to_overwrite_binary_file() {
+        let root = std::env::temp_dir().join(format!("nexus-bin-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::write(root.join("b.bin"), [0xffu8, 0xfe]).unwrap();
+        assert!(apply(&root, "b.bin", "x", &sha("")).is_err());
+        assert_eq!(fs::read(root.join("b.bin")).unwrap(), vec![0xffu8, 0xfe]);
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);

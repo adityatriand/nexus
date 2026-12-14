@@ -6,6 +6,14 @@ import { CodeBlock } from "@/features/chat/CodeBlock";
 import type { ChatMessage } from "@/lib/tauri";
 
 const markdownComponents = {
+  // a link would navigate the app window away and drop pending approvals; show the URL instead
+  a({ href, children }: { href?: string; children?: React.ReactNode }) {
+    return (
+      <a href={href} title={href} onClick={(e) => e.preventDefault()} className="underline">
+        {children}
+      </a>
+    );
+  },
   code({ className, children }: { className?: string; children?: React.ReactNode }) {
     return /language-/.test(className ?? "") ? (
       <CodeBlock className={className}>{children}</CodeBlock>

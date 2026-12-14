@@ -30,3 +30,10 @@ describe("toolCalls accumulator", () => {
     expect(finish(state)).toEqual([]);
   });
 });
+
+describe("missing ids", () => {
+  it("gives a tool call without an id a non-empty one", () => {
+    const s = accumulate(EMPTY_STATE, { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: "read_file", arguments: "{}" } }] } }] });
+    expect(finish(s)[0].id).not.toBe("");
+  });
+});

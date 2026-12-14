@@ -68,6 +68,22 @@ export function configSetOrder(ids: string[]): Promise<ConfigView> {
   return invoke("config_set_order", { ids });
 }
 
+export type NewProvider = {
+  name: string;
+  base_url: string;
+  model: string;
+  native_tools: boolean;
+  context_tokens: number;
+};
+
+export function configAddProvider(provider: NewProvider): Promise<ConfigView> {
+  return invoke("config_add_provider", { provider });
+}
+
+export function configRemoveProvider(id: string): Promise<ConfigView> {
+  return invoke("config_remove_provider", { id });
+}
+
 export function configImportEnv(path: string): Promise<ImportResult> {
   return invoke("config_import_env", { path });
 }

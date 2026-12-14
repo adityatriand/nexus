@@ -29,6 +29,7 @@ export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete,
           <div key={s.id} className="flex items-center gap-1">
             <button
               type="button"
+              data-session-button
               aria-current={s.id === currentId ? "page" : undefined}
               onClick={() => onOpen(s.id)}
               className={`h-9 flex-1 truncate rounded-md px-2 text-left text-sm ${
@@ -53,7 +54,7 @@ export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete,
 
   return (
     <div className="flex h-full flex-col gap-3 p-2">
-      <Button type="button" className="h-10" onClick={onNew}>
+      <Button type="button" className="h-10" title="New session (⌘N)" onClick={onNew}>
         <Plus /> New session
       </Button>
       <Button type="button" variant="outline" className="h-10" onClick={onOpenProject}>
@@ -69,6 +70,8 @@ export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete,
         {group("Today", todays)}
         {group("Earlier", earlier)}
       </div>
+
+      <p className="mt-auto px-2 text-xs text-muted-foreground">Shortcuts: ⌘N new · ⌘K sessions · ⌘, settings</p>
 
       <Dialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <DialogContent>

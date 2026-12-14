@@ -215,6 +215,28 @@ fn config_set_provider(
 }
 
 #[tauri::command]
+fn config_add_provider(
+    provider: config::NewProvider,
+    state: tauri::State<'_, AppState>,
+) -> Result<config::ConfigView, String> {
+    let mut cfg = state.config.lock().unwrap();
+    config::add_custom(&mut cfg, provider)?;
+    config::save(&state.path, &cfg)?;
+    Ok(cfg.to_view())
+}
+
+#[tauri::command]
+fn config_remove_provider(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<config::ConfigView, String> {
+    let mut cfg = state.config.lock().unwrap();
+    config::remove_custom(&mut cfg, &id)?;
+    config::save(&state.path, &cfg)?;
+    Ok(cfg.to_view())
+}
+
+#[tauri::command]
 fn config_set_order(
     ids: Vec<String>,
     state: tauri::State<'_, AppState>,
@@ -386,6 +408,8 @@ pub fn run() {
             config_get,
             config_set_provider,
             config_set_order,
+            config_add_provider,
+            config_remove_provider,
             config_import_env,
             llm_models,
             llm_test,

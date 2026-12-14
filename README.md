@@ -8,7 +8,7 @@
 **A desktop coding agent that runs on free LLM APIs.**<br />
 Reads your repo, proposes edits and commands you allow or deny, and switches between free providers when one hits its rate limit.
 
-![Version](https://img.shields.io/badge/version-0.1.0-5b8cff)
+![Version](https://img.shields.io/badge/version-1.0.0-5b8cff)
 ![Platform](https://img.shields.io/badge/platform-macOS%2013.3%2B-0e1116)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=white)
@@ -44,13 +44,14 @@ Tested with real calls on 2026-12-14 (chat + a native tool call on each default 
 | **Z.ai** | `glm-4.7-flash` | Only `*-flash` models are free (they are not in `/models`) | ✅ |
 | **Cohere** | `command-a-03-2025` | Trial key: 1,000 calls/month, 20 RPM | ✅ |
 
-Any other OpenAI-compatible endpoint can be added as a custom provider. Limits change often, so they are editable in Settings, not hard-coded.
+Any other OpenAI-compatible endpoint can be added under **Providers › Add custom provider**. Limits change often, so they are editable in Settings, not hard-coded.
 
 ## Features
 
 ### App
 | | |
 | :-- | :-- |
+| **Shortcuts** | ⌘N new session · ⌘K sessions · ⌘, settings · Esc stops the running turn |
 | **Desktop only** | In a plain browser Nexus shows an "open the app" screen; keys, files and commands stay behind the Rust side |
 | **Splash** | Animated launch: the N path draws, nodes pop in, the amber fallback node sends out a halo, the wordmark rises. Static with macOS Reduce Motion |
 | **Brand theme** | Dark UI, Inter / Space Grotesk / JetBrains Mono bundled offline, shadcn/ui components |
@@ -63,14 +64,15 @@ Any other OpenAI-compatible endpoint can be added as a custom provider. Limits c
 | **Stream test** | Streams a reply from any provider with time to first token; Stop cancels mid-stream |
 | **Fallback** | Ordered chain; falls back on 429, 5xx, timeout or broken tool call; cooldown from `Retry-After`, else 60 s doubling to 10 min |
 | **Budgets** | Per-provider RPM, daily and monthly counters; a provider over its limit is skipped until reset |
-| **Router panel** | Chain state, last fallback and why, today's requests and tokens |
+| **Router panel** | Chain state, last fallback and why, today's requests and fallbacks |
+| **Custom providers** | Any OpenAI-compatible endpoint (https, or `http://localhost` for Ollama / LM Studio) joins the chain like a built-in |
 
 ### Agent
 | | |
 | :-- | :-- |
 | **Tools** | `read_file`, `list_dir`, `search` (gitignore-aware), `edit_file` (exact text replace), `write_file`, `run_command`, `use_skill` |
 | **Approvals** | Diff card with Allow / Allow edits this session / Deny + note; commands allowlisted by exact string only |
-| **Sandbox** | Every path is resolved (symlinks too) and must stay inside the open project |
+| **Sandbox** | Every path is resolved (symlinks too, dangling ones included) and must stay inside the open project; `.env` files are never read into a prompt |
 | **Free-model tuning** | Context budgets with compaction, capped tool output, compact repo map, text tool protocol |
 | **Skills & commands** | `/` menu over `~/.nexus`, `~/.claude` and project skills; `$ARGUMENTS` expansion |
 

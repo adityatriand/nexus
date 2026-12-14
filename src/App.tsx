@@ -1,9 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Splash } from "@/components/Splash";
-import { WorkspacePage } from "@/features/chat/WorkspacePage";
+import { WorkspacePage, type WorkspaceHandle } from "@/features/chat/WorkspacePage";
 import { ProvidersPage } from "@/features/providers/ProvidersPage";
 import { PermissionsPage } from "@/features/settings/PermissionsPage";
 import { SkillsPage } from "@/features/skills/SkillsPage";
+import { useShortcuts } from "@/lib/useShortcuts";
 
 type Page = "workspace" | "providers" | "permissions" | "skills";
 
@@ -11,6 +12,35 @@ export default function App() {
   const [splash, setSplash] = useState(true);
   const hideSplash = useCallback(() => setSplash(false), []);
   const [page, setPage] = useState<Page>("workspace");
+  const workspaceRef = useRef<WorkspaceHandle>(null);
+  // ⌘N / ⌘K must work from any page: stash the action and run it once Workspace has mounted
+  const pendingActionRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (page !== "workspace" || !pendingActionRef.current) return;
+    pendingActionRef.current();
+    pendingActionRef.current = null;
+  }, [page]);
+
+  const runOnWorkspace = useCallback(
+    (action: () => void) => {
+      if (page === "workspace") action();
+      else {
+        pendingActionRef.current = action;
+        setPage("workspace");
+      }
+    },
+    [page],
+  );
+
+  useShortcuts({
+    onNewSession: () => runOnWorkspace(() => workspaceRef.current?.newSession()),
+    onFocusSessions: () =>
+      runOnWorkspace(() => document.querySelector<HTMLButtonElement>("[data-session-button]")?.focus()),
+    onOpenSettings: () => setPage("providers"),
+    onStop: () => workspaceRef.current?.stop(),
+    isRunning: () => workspaceRef.current?.isRunning() ?? false,
+  });
 
   return (
     <>
@@ -67,7 +97,7 @@ export default function App() {
         <div className="flex flex-1 flex-col overflow-hidden">
           <div data-tauri-drag-region className="h-[28px] shrink-0" />
           <main className={`flex-1 ${page === "workspace" ? "overflow-hidden" : "overflow-y-auto"}`}>
-            {page === "workspace" && <WorkspacePage />}
+            {page === "workspace" && <WorkspacePage ref={workspaceRef} />}
             {page === "providers" && <ProvidersPage />}
             {page === "permissions" && <PermissionsPage />}
             {page === "skills" && <SkillsPage />}

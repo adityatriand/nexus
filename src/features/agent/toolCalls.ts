@@ -38,5 +38,6 @@ export function accumulate(state: ToolCallState, chunk: unknown): ToolCallState 
 export function finish(state: ToolCallState): { id: string; name: string; args: string }[] {
   return [...state]
     .sort((a, b) => a.index - b.index)
-    .map(({ id, name, args }) => ({ id, name, args }));
+    // some providers omit ids; an empty id would hide the approval card and wait forever
+    .map(({ id, name, args }) => ({ id: id || `call_${crypto.randomUUID().slice(0, 8)}`, name, args }));
 }

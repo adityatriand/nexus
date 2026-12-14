@@ -46,8 +46,14 @@ function buildSystemPrompt(project: ProjectInfo, skills: SkillMeta[]): string {
 }
 
 // Keeps an assistant tool_calls message paired with its tool results; drops failed/cancelled turns.
-function toSendMessages(history: ChatMessage[]): SendMessage[] {
+export function toSendMessages(history: ChatMessage[]): SendMessage[] {
+  // a tool call left unanswered (Stop mid-turn) makes providers answer 400 forever, so drop it; this also repairs saved sessions
+  const answered = new Set(history.filter((m) => m.role === "tool").map((m) => m.tool_call_id));
   return history
+    .map((m) => {
+      const calls = m.tool_calls?.filter((tc) => answered.has(tc.id));
+      return { ...m, tool_calls: calls && calls.length > 0 ? calls : undefined };
+    })
     .filter((m) => !m.error && (m.content.trim() || (m.tool_calls?.length ?? 0) > 0 || m.role === "tool"))
     .map((m) => ({ role: m.role, content: m.content, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id }));
 }
@@ -63,7 +69,9 @@ function buildDiff(before: string, after: string): { text: string; added: number
     if (part.removed) removed += partLines.length;
     for (const l of partLines) lines.push(`${prefix}${l}`);
   }
-  return { text: lines.slice(0, 400).join("\n"), added, removed };
+  // never let the user approve lines they can't see without saying so
+  const text = lines.length > 400 ? [...lines.slice(0, 400), `… ${lines.length - 400} more lines not shown`].join("\n") : lines.join("\n");
+  return { text, added, removed };
 }
 
 function appendToolMessage(dispatch: Dispatch<Action>, id: string, toolCallId: string, content: string, tool?: ToolCard) {
@@ -192,6 +200,11 @@ async function runEdit(tc: ToolCall, args: Record<string, unknown>, msgId: strin
   appendToolMessage(opts.dispatch, msgId, tc.id, "", card);
 
   const apply = async (): Promise<string> => {
+    if (opts.isCancelled()) {
+      const text = "edit not applied: stopped by the user";
+      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+      return text;
+    }
     try {
       await fsApply(preview.path, preview.after, preview.before_hash);
     } catch (e) {
@@ -241,6 +254,12 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
     }
   }
 
+  // Allow then Stop: nothing has started yet, so there is no request to cancel
+  if (opts.isCancelled()) {
+    const text = "command not run: stopped by the user";
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+    return text;
+  }
   patchMessage(opts.dispatch, msgId, { tool: { ...card, status: "ran" } });
   const requestId = crypto.randomUUID();
   opts.onRequestId(requestId);
