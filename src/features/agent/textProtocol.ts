@@ -40,6 +40,13 @@ function finishBlock(before: string, name: string, argsText: string): ParsedTool
   return { before, call: { name, args } };
 }
 
+// Text-mode providers only take a plain string; a message with images becomes its text plus a placeholder per image.
+function flattenContent(m: Pick<SendMessage, "content" | "images">): string {
+  if (!m.images || m.images.length === 0) return m.content;
+  const placeholder = m.images.map(() => "[image]").join(" ");
+  return m.content ? `${m.content}\n${placeholder}` : placeholder;
+}
+
 // Converts stored native-shape history into the plain-text wire form a text-mode provider understands.
 export function toTextHistory(messages: SendMessage[]): SendMessage[] {
   const nameOf = new Map<string, string>();
@@ -49,12 +56,12 @@ export function toTextHistory(messages: SendMessage[]): SendMessage[] {
         nameOf.set(tc.id, tc.name);
         return `<tool name="${tc.name}">${tc.args}</tool>`;
       });
-      return { role: "assistant" as const, content: [m.content, ...tags].filter(Boolean).join("\n") };
+      return { role: "assistant" as const, content: [flattenContent(m), ...tags].filter(Boolean).join("\n") };
     }
     if (m.role === "tool") {
       const name = (m.tool_call_id && nameOf.get(m.tool_call_id)) || "tool";
       return { role: "user" as const, content: `<result name="${name}">${m.content}</result>` };
     }
-    return { role: m.role, content: m.content };
+    return { role: m.role, content: flattenContent(m) };
   });
 }

@@ -199,10 +199,10 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   ]);
 
   const handleSend = useCallback(
-    async (content: string, display?: string) => {
+    async (content: string, display?: string, images?: string[]) => {
       const session = state.current;
       if (!session) return;
-      const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content, display, created_at: Date.now() };
+      const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content, display, images, created_at: Date.now() };
       dispatch({ type: "append", message: userMsg });
       if (!session.title) dispatch({ type: "title", title: (display ?? content).slice(0, 60) });
 

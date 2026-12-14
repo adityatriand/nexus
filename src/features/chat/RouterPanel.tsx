@@ -26,6 +26,8 @@ function stateText(p: ProviderView, usage: Usage, now: number, invalid: Set<stri
       return "no key";
     case "disabled":
       return "off";
+    case "no_vision":
+      return "no image model";
   }
 }
 

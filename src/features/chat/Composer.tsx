@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { Textarea } from "@/components/ui/textarea";
 import { estimateTokens } from "@/features/agent/compact";
+import { dataUrlBytes, MAX_ENCODED_BYTES, MAX_IMAGES, outputFormat, targetSize } from "@/features/chat/imageAttach";
 import { pick, type Usage } from "@/features/router/router";
 import { expandCommand, parseSlash } from "@/features/skills/slash";
 import { SlashMenu } from "@/features/skills/SlashMenu";
@@ -24,9 +25,23 @@ type Props = {
   invalid: Set<string>;
   pinnedProvider: string | null;
   onPinChange: (providerId: string | null) => void;
-  onSend: (content: string, display?: string) => void;
+  onSend: (content: string, display?: string, images?: string[]) => void;
   onStop: () => void;
 };
+
+// Draws the image onto a canvas so the longest side is within the model's limit, then re-encodes it.
+async function downscaleImage(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const { width, height } = targetSize(bitmap.width, bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("This browser can't resize images.");
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  const { mime, quality } = outputFormat(file.type === "image/png", file.size);
+  return canvas.toDataURL(mime, quality);
+}
 
 function relativeToRoot(path: string, root: string): string | null {
   const normalized = path.replace(/\\/g, "/");
@@ -93,6 +108,8 @@ export function Composer({
   const [dismissed, setDismissed] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachError, setAttachError] = useState("");
+  const [images, setImages] = useState<string[]>([]);
+  const [imageError, setImageError] = useState("");
   const menuId = useId();
 
   const prefix = slashPrefix(text, cursorPos);
@@ -123,12 +140,33 @@ export function Composer({
     if (!text.trim()) return;
     const typed = text;
     const atts = attachments;
+    const sentImages = images;
     setText("");
     setCursorPos(0);
     setAttachments([]);
+    setImages([]);
     const { content, display } = await expandForSend(typed, skills);
     const blocks = atts.map((a) => `\`\`\`${a.path}\n${a.text}\n\`\`\``).join("\n\n");
-    onSend(blocks ? `${blocks}\n\n${content}` : content, display);
+    onSend(blocks ? `${blocks}\n\n${content}` : content, display, sentImages.length > 0 ? sentImages : undefined);
+  };
+
+  const addImage = async (file: File) => {
+    if (!file.type.startsWith("image/")) return;
+    if (images.length >= MAX_IMAGES) {
+      setImageError(`Up to ${MAX_IMAGES} images per message.`);
+      return;
+    }
+    try {
+      const dataUrl = await downscaleImage(file);
+      if (dataUrlBytes(dataUrl) > MAX_ENCODED_BYTES) {
+        setImageError("That image is still over 5 MB after encoding.");
+        return;
+      }
+      setImageError("");
+      setImages((prev) => [...prev, dataUrl]);
+    } catch (e) {
+      setImageError(String(e));
+    }
   };
 
   const addFile = async () => {
@@ -177,9 +215,38 @@ export function Composer({
         </ul>
       )}
       {attachError && <p className="mb-2 text-xs text-destructive">{attachError}</p>}
+      {imageError && <p className="mb-2 text-xs text-destructive">{imageError}</p>}
 
-      <div className="flex flex-col gap-2.5 rounded-xl border border-input bg-card p-3">
+      <div
+        className="flex flex-col gap-2.5 rounded-xl border border-input bg-card p-3"
+        onDragOver={(e) => {
+          if ([...e.dataTransfer.items].some((i) => i.kind === "file")) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
+          if (files.length === 0) return;
+          e.preventDefault();
+          files.forEach(addImage);
+        }}
+      >
         {menuOpen && <SlashMenu id={menuId} items={menuItems} activeIndex={clampedActive} onPick={pickItem} />}
+        {images.length > 0 && (
+          <ul className="flex flex-wrap gap-2">
+            {images.map((src, i) => (
+              <li key={i} className="relative">
+                <img src={src} alt="" className="size-16 rounded-md border border-border object-cover" />
+                <button
+                  type="button"
+                  aria-label={`Remove image ${i + 1}`}
+                  className="absolute -top-1.5 -right-1.5 flex size-4 items-center justify-center rounded-full bg-background"
+                  onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
+                >
+                  <X className="size-3" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <label htmlFor="composer" className="sr-only">
           Message Nexus
         </label>
@@ -202,6 +269,15 @@ export function Composer({
             setActiveIndex(0);
           }}
           onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? 0)}
+          onPaste={(e) => {
+            const files = [...e.clipboardData.items]
+              .filter((i) => i.kind === "file" && i.type.startsWith("image/"))
+              .map((i) => i.getAsFile())
+              .filter((f): f is File => f !== null);
+            if (files.length === 0) return;
+            e.preventDefault();
+            files.forEach(addImage);
+          }}
           onKeyDown={(e) => {
             if (menuOpen) {
               if (e.key === "ArrowDown") {

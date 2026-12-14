@@ -16,6 +16,7 @@ export type ProviderView = {
   context_tokens: number;
   native_tools: boolean;
   note: string;
+  vision_model: string | null;
 };
 
 export type ConfigView = { providers: ProviderView[] };
@@ -29,6 +30,7 @@ export type ProviderPatch = {
   daily?: number | null;
   monthly?: number | null;
   native_tools?: boolean;
+  vision_model?: string | null;
 };
 
 export type TestResult = { ok: boolean; status: number; latency_ms: number; message: string };
@@ -39,9 +41,11 @@ export type LlmEvent = { event: "chunk"; data: { data: unknown } } | { event: "d
 
 export type OpenAiToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 
+export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+
 export type ChatBodyMessage = {
   role: string;
-  content: string;
+  content: string | ContentPart[];
   tool_calls?: OpenAiToolCall[];
   tool_call_id?: string;
 };
@@ -121,6 +125,7 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "tool";
   content: string;
+  images?: string[];
   display?: string;
   provider?: string;
   model?: string;

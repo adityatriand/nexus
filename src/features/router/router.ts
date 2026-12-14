@@ -16,7 +16,7 @@ export type ProviderUsage = {
 
 export type Usage = Record<string, ProviderUsage>;
 
-export type Blocked = "disabled" | "no_key" | "invalid_key" | "cooldown" | "rpm" | "daily" | "monthly";
+export type Blocked = "disabled" | "no_key" | "invalid_key" | "cooldown" | "rpm" | "daily" | "monthly" | "no_vision";
 
 export type Outcome = "ok" | "fallback_cooldown" | "fallback_invalid" | "fallback_skip" | "cancelled";
 
@@ -55,10 +55,12 @@ export function stateOf(
   u: Usage,
   now: number,
   invalid: Set<string>,
+  needsVision?: boolean,
 ): { ok: true } | { ok: false; blocked: Blocked; until: number | null } {
   if (!p.enabled) return { ok: false, blocked: "disabled", until: null };
   if (!p.has_key) return { ok: false, blocked: "no_key", until: null };
   if (invalid.has(p.id)) return { ok: false, blocked: "invalid_key", until: null };
+  if (needsVision && !p.vision_model) return { ok: false, blocked: "no_vision", until: null };
 
   const pu = u[p.id] ?? freshUsage();
   if (now < pu.cooldownUntil) return { ok: false, blocked: "cooldown", until: pu.cooldownUntil };
@@ -89,14 +91,14 @@ export function pick(
   providers: ProviderView[],
   u: Usage,
   now: number,
-  opts: { invalid: Set<string>; tried: Set<string>; pinned?: string | null },
+  opts: { invalid: Set<string>; tried: Set<string>; pinned?: string | null; needsVision?: boolean },
 ): { provider: ProviderView } | { provider: null; until: number | null } {
   // tried applies to a pinned provider too, so an error without a cooldown (e.g. 400) can't loop forever
   const candidates = providers.filter((p) => (opts.pinned ? p.id === opts.pinned : true) && !opts.tried.has(p.id));
 
   let until: number | null = null;
   for (const p of candidates) {
-    const state = stateOf(p, u, now, opts.invalid);
+    const state = stateOf(p, u, now, opts.invalid, opts.needsVision);
     if (state.ok) return { provider: p };
     if (state.until !== null && (until === null || state.until < until)) until = state.until;
   }

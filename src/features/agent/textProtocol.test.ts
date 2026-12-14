@@ -46,6 +46,11 @@ describe("parseToolBlock", () => {
 });
 
 describe("toTextHistory", () => {
+  it("turns a user message's images into [image] placeholder text", () => {
+    const out = toTextHistory([{ role: "user", content: "what is this?", images: ["data:image/jpeg;base64,a", "data:image/jpeg;base64,b"] }]);
+    expect(out).toEqual([{ role: "user", content: "what is this?\n[image] [image]" }]);
+  });
+
   it("renders an assistant tool call as a tag, and the tool result as a user <result>", () => {
     const out = toTextHistory([
       { role: "user", content: "read src/a.js" },

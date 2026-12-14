@@ -26,6 +26,8 @@ pub struct ProviderConfig {
     pub context_tokens: u32,
     pub native_tools: bool,
     #[serde(default)]
+    pub vision_model: Option<String>, // model used when a request carries images; None = no image input
+    #[serde(default)]
     pub extra_models: Vec<String>, // free models a provider's /models doesn't list
     #[serde(default)]
     pub note: String,
@@ -78,6 +80,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             monthly: None,
             context_tokens: 131072,
             native_tools: true,
+            vision_model: None,
             extra_models: vec![],
             note: "Free · per-model limits".to_string(),
         },
@@ -95,6 +98,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             monthly: None,
             context_tokens: 128000,
             native_tools: true,
+            vision_model: None,
             extra_models: vec![],
             note: "Free · 10k neurons/day · needs account ID".to_string(),
         },
@@ -111,6 +115,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             monthly: None,
             context_tokens: 1000000,
             native_tools: true,
+            vision_model: None,
             extra_models: vec![],
             note: "AI Studio free tier".to_string(),
         },
@@ -127,6 +132,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             monthly: None,
             context_tokens: 128000,
             native_tools: true,
+            vision_model: None,
             extra_models: vec!["glm-4.7-flash".to_string(), "glm-4.5-flash".to_string()],
             note: "Only *-flash models are free".to_string(),
         },
@@ -143,16 +149,37 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             monthly: Some(1000),
             context_tokens: 128000,
             native_tools: true,
+            vision_model: None,
             extra_models: vec![],
             note: "Trial key · 1,000 calls/month".to_string(),
         },
     ]
 }
 
+/// Image-capable models checked live on 2026-12-14 (Z.ai's was overloaded then; listed free on its pricing page).
+fn default_vision(id: &str) -> Option<String> {
+    let m = match id {
+        "groq" => "qwen/qwen3.8-27b",
+        "cloudflare" => "@cf/meta/llama-4-scout-17b-16e-instruct",
+        "gemini" => "gemini-3.5-flash-lite",
+        "zai" => "glm-4.6v-flash",
+        "cohere" => "command-a-vision-07-2025",
+        _ => return None,
+    };
+    Some(m.to_string())
+}
+
+fn with_default_vision(mut providers: Vec<ProviderConfig>) -> Vec<ProviderConfig> {
+    for p in providers.iter_mut() {
+        p.vision_model = default_vision(&p.id);
+    }
+    providers
+}
+
 pub fn default_config() -> Config {
     Config {
-        version: 1,
-        providers: default_providers(),
+        version: 2,
+        providers: with_default_vision(default_providers()),
         permissions: Permissions::default(),
         skills: SkillsConfig::default(),
         project_context: HashMap::new(),
@@ -173,10 +200,19 @@ pub fn load(path: &Path) -> Result<Config, String> {
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut config: Config = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let existing_ids: HashSet<String> = config.providers.iter().map(|p| p.id.clone()).collect();
-    for def in default_providers() {
+    for def in with_default_vision(default_providers()) {
         if !existing_ids.contains(&def.id) {
             config.providers.push(def);
         }
+    }
+    // v1 files predate image models: fill the built-in defaults once
+    if config.version < 2 {
+        for p in config.providers.iter_mut() {
+            if p.vision_model.is_none() {
+                p.vision_model = default_vision(&p.id);
+            }
+        }
+        config.version = 2;
     }
     Ok(config)
 }
@@ -219,6 +255,7 @@ pub struct ProviderView {
     pub monthly: Option<u32>,
     pub context_tokens: u32,
     pub native_tools: bool,
+    pub vision_model: Option<String>,
     pub note: String,
 }
 
@@ -260,6 +297,7 @@ impl From<&ProviderConfig> for ProviderView {
             monthly: p.monthly,
             context_tokens: p.context_tokens,
             native_tools: p.native_tools,
+            vision_model: p.vision_model.clone(),
             note: p.note.clone(),
         }
     }
@@ -283,6 +321,7 @@ pub struct ProviderPatch {
     pub daily: Option<Option<u32>>,
     pub monthly: Option<Option<u32>>,
     pub native_tools: Option<bool>,
+    pub vision_model: Option<Option<String>>,
 }
 
 pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Result<(), String> {
@@ -299,6 +338,11 @@ pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Resul
     }
     if let Some(native_tools) = patch.native_tools {
         provider.native_tools = native_tools;
+    }
+    if let Some(vision) = patch.vision_model {
+        provider.vision_model = vision
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
     }
     if let Some(model) = patch.model {
         provider.model = model;
@@ -387,6 +431,7 @@ pub fn add_custom(config: &mut Config, np: NewProvider) -> Result<String, String
         monthly: None,
         context_tokens: np.context_tokens,
         native_tools: np.native_tools,
+        vision_model: None,
         extra_models: Vec::new(),
         note: "Custom OpenAI-compatible endpoint".to_string(),
     });
@@ -476,6 +521,23 @@ pub fn parse_env(text: &str) -> (Vec<(String, String, String)>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v1_config_gets_default_vision_models_once() {
+        let dir = std::env::temp_dir().join(format!("nexus-v1-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut c = default_config();
+        c.version = 1;
+        for p in c.providers.iter_mut() {
+            p.vision_model = None;
+        }
+        save(&path, &c).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.version, 2);
+        let groq = loaded.providers.iter().find(|p| p.id == "groq").unwrap();
+        assert_eq!(groq.vision_model.as_deref(), Some("qwen/qwen3.8-27b"));
+    }
 
     #[test]
     fn key_hint_non_ascii_does_not_panic() {

@@ -1,5 +1,7 @@
+import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
 import { ToolCard } from "@/features/agent/ToolCard";
 import { CodeBlock } from "@/features/chat/CodeBlock";
@@ -88,12 +90,25 @@ type Props = {
 };
 
 export function MessageList({ messages, streamingId, onToolDecision }: Props) {
+  const [openImage, setOpenImage] = useState<string | null>(null);
+
   return (
     <div className="flex flex-col gap-4 p-4">
       {messages.map((m) => {
         if (m.role === "user") {
           return (
-            <div key={m.id} className="flex justify-end">
+            <div key={m.id} className="flex flex-col items-end gap-1.5">
+              {m.images && m.images.length > 0 && (
+                <ul className="flex flex-wrap justify-end gap-2">
+                  {m.images.map((src, i) => (
+                    <li key={i}>
+                      <button type="button" onClick={() => setOpenImage(src)}>
+                        <img src={src} alt="" className="size-16 rounded-md border border-border object-cover" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div className="max-w-[75ch] rounded-xl rounded-br-sm bg-[#1F2A44] px-4 py-3 text-sm text-foreground">
                 {m.display ? (
                   <details className="markdown">
@@ -126,6 +141,13 @@ export function MessageList({ messages, streamingId, onToolDecision }: Props) {
           </div>
         );
       })}
+
+      <Dialog open={openImage !== null} onOpenChange={(open) => !open && setOpenImage(null)}>
+        <DialogContent className="sm:max-w-3xl">
+          <DialogTitle className="sr-only">Image</DialogTitle>
+          {openImage && <img src={openImage} alt="" className="max-h-[80vh] w-full rounded-md object-contain" />}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

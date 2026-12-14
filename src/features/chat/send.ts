@@ -3,7 +3,7 @@ import { parseToolBlock } from "@/features/agent/textProtocol";
 import { accumulate, EMPTY_STATE, finish } from "@/features/agent/toolCalls";
 import { deltaText } from "@/features/providers/deltaText";
 import { classify, pick, recordFallback, recordResult, recordSend, type Usage } from "@/features/router/router";
-import type { ChatBody, ChatBodyMessage, ProviderView } from "@/lib/tauri";
+import type { ChatBody, ChatBodyMessage, ContentPart, ProviderView } from "@/lib/tauri";
 import { llmChat, routerLog, usageSave } from "@/lib/tauri";
 
 export const SYSTEM_PROMPT =
@@ -15,6 +15,7 @@ export const SYSTEM_PROMPT =
 export type SendMessage = {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  images?: string[];
   tool_calls?: { id: string; name: string; args: string }[];
   tool_call_id?: string;
 };
@@ -26,11 +27,18 @@ export type SendResult =
   | { ok: false; cancelled: true }
   | { ok: false; cancelled: false; until: number | null };
 
+// A message with images is sent as OpenAI content parts (text first, then one image_url per image).
+function wireContent(m: SendMessage): string | ContentPart[] {
+  if (!m.images || m.images.length === 0) return m.content;
+  const parts: ContentPart[] = [{ type: "text", text: m.content }, ...m.images.map((url) => ({ type: "image_url" as const, image_url: { url } }))];
+  return parts;
+}
+
 // Wire-format a stored (native-shape) message list for llm_chat, regardless of which mode built it.
 export function toWireMessages(messages: SendMessage[]): ChatBodyMessage[] {
   return messages.map((m) => ({
     role: m.role,
-    content: m.content,
+    content: wireContent(m),
     ...("tool_calls" in m && m.tool_calls
       ? { tool_calls: m.tool_calls.map((tc) => ({ id: tc.id, type: "function" as const, function: { name: tc.name, arguments: tc.args } })) }
       : {}),
@@ -44,6 +52,7 @@ export async function sendWithFallback(opts: {
   usage: Usage;
   invalid: Set<string>;
   pinned: string | null;
+  needsVision?: boolean;
   exclude?: Set<string>;
   buildBody: (provider: ProviderView) => ChatBody;
   onText: (delta: string) => void;
@@ -69,7 +78,7 @@ export async function sendWithFallback(opts: {
     // Stop pressed between attempts has no live request to cancel, so check before starting the next one
     if (opts.isCancelled()) return { ok: false, cancelled: true };
     const now = Date.now();
-    const choice = pick(providers, usage, now, { invalid, tried, pinned });
+    const choice = pick(providers, usage, now, { invalid, tried, pinned, needsVision: opts.needsVision });
     if (choice.provider === null) return { ok: false, cancelled: false, until: choice.until };
     const provider = choice.provider;
 

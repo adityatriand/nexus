@@ -182,6 +182,24 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
             </Label>
             <p className="text-xs text-muted-foreground">Off = Nexus uses a text format for this model</p>
           </div>
+          <div className="flex w-60 flex-col gap-1">
+            <Label htmlFor={`${provider.id}-vision-model`} className="text-xs text-muted-foreground">
+              Image model
+            </Label>
+            <Combobox
+              id={`${provider.id}-vision-model`}
+              aria-label={`${provider.name} image model`}
+              className="h-9 w-full"
+              value={provider.vision_model ?? ""}
+              onChange={(next) => void onPatch({ vision_model: next || null })}
+              onOpen={loadModels}
+              loading={modelsBusy}
+              allowCustom
+              options={[{ value: "", label: "None" }, ...models.map((m) => ({ value: m, label: m }))]}
+              placeholder="None"
+            />
+            <p className="text-xs text-muted-foreground">Used for messages with images</p>
+          </div>
           {provider.has_key && (
             <Button type="button" variant="outline" size="sm" className="h-9" onClick={clearKey}>
               Clear key

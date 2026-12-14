@@ -18,6 +18,7 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
     context_tokens: 8000,
     native_tools: false,
     note: "",
+    vision_model: null,
     ...overrides,
   };
 }
@@ -156,8 +157,20 @@ describe("recordFallback", () => {
 
 describe("pinned + tried", () => {
   it("does not return a pinned provider that was already tried", () => {
-    const p = { id: "groq", name: "Groq", base_url: "", enabled: true, has_key: true, key_hint: null, model: "m", account_id: null, needs_account_id: false, rpm: null, daily: null, monthly: null, context_tokens: 1, native_tools: true, note: "" };
+    const p = { id: "groq", name: "Groq", base_url: "", enabled: true, has_key: true, key_hint: null, model: "m", account_id: null, needs_account_id: false, rpm: null, daily: null, monthly: null, context_tokens: 1, native_tools: true, note: "", vision_model: null };
     const r = pick([p], {}, Date.now(), { invalid: new Set(), tried: new Set(["groq"]), pinned: "groq" });
     expect(r.provider).toBeNull();
+  });
+});
+
+describe("needsVision", () => {
+  it("blocks a provider with no vision_model, and allows one that has it", () => {
+    const noVision = provider({ id: "a" });
+    const withVision = provider({ id: "b", vision_model: "vision-model" });
+    expect(stateOf(noVision, {}, 0, new Set(), true)).toEqual({ ok: false, blocked: "no_vision", until: null });
+    expect(stateOf(withVision, {}, 0, new Set(), true)).toEqual({ ok: true });
+
+    const result = pick([noVision, withVision], {}, 0, { invalid: new Set(), tried: new Set(), needsVision: true });
+    expect(result.provider?.id).toBe("b");
   });
 });

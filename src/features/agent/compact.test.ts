@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, estimateTokens } from "@/features/agent/compact";
+import { compact, estimateTokens, stripOldImages } from "@/features/agent/compact";
 import type { SendMessage } from "@/features/chat/send";
 
 describe("estimateTokens", () => {
@@ -12,6 +12,12 @@ describe("estimateTokens", () => {
     const withoutTools = estimateTokens([{ content: "" }]);
     const withTools = estimateTokens([{ content: "" }], [{ a: 1 }]);
     expect(withTools).toBeGreaterThan(withoutTools);
+  });
+
+  it("counts each image as 1,000 tokens", () => {
+    const withoutImage = estimateTokens([{ content: "" }]);
+    const withOneImage = estimateTokens([{ content: "", images: ["data:image/jpeg;base64,x"] }]);
+    expect(withOneImage - withoutImage).toBe(1000);
   });
 });
 
@@ -51,6 +57,21 @@ describe("compact", () => {
     expect(out.at(-1)).toEqual(messages.at(-1));
   });
 
+  it("keeps images only on the last user message that has them, turning older ones into [image] text", () => {
+    const messages: SendMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "first", images: ["data:image/jpeg;base64,a"] },
+      { role: "assistant", content: "b".repeat(3000) }, // forces compaction past the tool-blanking step
+      { role: "user", content: "latest", images: ["data:image/jpeg;base64,b"] },
+    ];
+    const out = compact(messages, 2000);
+    const first = out.find((m) => m.content.startsWith("first"))!;
+    expect(first.images).toBeUndefined();
+    expect(first.content).toBe("first\n[image]");
+    const last = out.find((m) => m.content === "latest")!;
+    expect(last.images).toEqual(["data:image/jpeg;base64,b"]);
+  });
+
   it("never splits an assistant tool_calls message from its tool results", () => {
     const messages: SendMessage[] = [
       { role: "system", content: "sys" },
@@ -64,5 +85,18 @@ describe("compact", () => {
     expect(assistantIdx).toBeGreaterThan(-1);
     expect(out[assistantIdx + 1]?.role).toBe("tool");
     expect(out.at(-1)).toEqual(messages.at(-1));
+  });
+});
+
+describe("stripOldImages", () => {
+  it("keeps images only on the latest user message", () => {
+    const out = stripOldImages([
+      { role: "user", content: "look", images: ["data:a"] },
+      { role: "assistant", content: "ok" },
+      { role: "user", content: "and now text only" },
+    ] as never);
+    expect(out[0].images).toBeUndefined();
+    expect(out[0].content).toContain("[image]");
+    expect(out.some((m: { images?: string[] }) => m.images?.length)).toBe(false);
   });
 });

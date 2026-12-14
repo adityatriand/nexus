@@ -2,7 +2,7 @@
 import { diffLines } from "diff";
 import type { Dispatch } from "react";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
-import { compact } from "@/features/agent/compact";
+import { compact, stripOldImages } from "@/features/agent/compact";
 import { protocolPrompt, toTextHistory } from "@/features/agent/textProtocol";
 import { capResult, execRead, permissionOf, TOOLS, USE_SKILL_TOOL } from "@/features/agent/tools";
 import { sendWithFallback, SYSTEM_PROMPT, toWireMessages, type SendMessage, type ToolCall } from "@/features/chat/send";
@@ -25,6 +25,8 @@ export function noProviderMessage(until: number | null): string {
   const d = new Date(until);
   return `No provider available until ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
+
+export const NO_VISION_MESSAGE = "No provider with an image model is available — add one in Settings › Providers";
 
 export const AGENT_RULES = `You are Nexus, an autonomous coding agent working in a local project.
 Use tools to inspect the project before making changes; don't invent paths or behavior you haven't read.
@@ -69,7 +71,7 @@ export function toSendMessages(history: ChatMessage[]): SendMessage[] {
       return { ...m, tool_calls: calls && calls.length > 0 ? calls : undefined };
     })
     .filter((m) => !m.error && (m.content.trim() || (m.tool_calls?.length ?? 0) > 0 || m.role === "tool"))
-    .map((m) => ({ role: m.role, content: m.content, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id }));
+    .map((m) => ({ role: m.role, content: m.content, images: m.images, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id }));
 }
 
 function buildDiff(before: string, after: string): { text: string; added: number; removed: number } {
@@ -300,25 +302,29 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
   const tools = opts.project ? (opts.skills.length > 0 ? [...TOOLS, USE_SKILL_TOOL] : TOOLS) : undefined;
   const baseSystem = opts.project ? buildSystemPrompt(opts.project, opts.skills) : SYSTEM_PROMPT;
-  const apiMessages: SendMessage[] = toSendMessages(opts.history);
+  const apiMessagesAll: SendMessage[] = toSendMessages(opts.history);
+  const apiMessages = stripOldImages(apiMessagesAll);
   let usage = opts.usage;
   // per-run bookkeeping for the "broken tool call twice" fallback (F-2/AC-8)
   const brokenCount = new Map<string, number>();
   const excluded = new Set<string>();
+  const needsVision = apiMessages.some((m) => (m.images?.length ?? 0) > 0);
 
   const buildBody = (provider: ProviderView): ChatBody => {
     const budget = Math.floor(provider.context_tokens * 0.7) - MAX_TOKENS;
+    const model = needsVision ? (provider.vision_model ?? undefined) : undefined;
     if (provider.native_tools) {
       const full: SendMessage[] = [{ role: "system", content: baseSystem }, ...apiMessages];
       return {
         messages: toWireMessages(compact(full, budget, tools)),
         max_tokens: MAX_TOKENS,
+        ...(model ? { model } : {}),
         ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
       };
     }
     const system = tools && tools.length > 0 ? `${baseSystem}\n\n${protocolPrompt(tools)}` : baseSystem;
     const full: SendMessage[] = [{ role: "system", content: system }, ...toTextHistory(apiMessages)];
-    return { messages: toWireMessages(compact(full, budget)), max_tokens: MAX_TOKENS };
+    return { messages: toWireMessages(compact(full, budget)), max_tokens: MAX_TOKENS, ...(model ? { model } : {}) };
   };
 
   for (let step = 0; step < STEP_LIMIT; step++) {
@@ -339,6 +345,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
       usage,
       invalid: opts.invalid,
       pinned: opts.pinned,
+      needsVision,
       exclude: excluded,
       buildBody,
       onText: (delta) => {
@@ -362,7 +369,11 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     opts.onStreamingId(null);
 
     if (!result.ok) {
-      const error = result.cancelled ? "Cancelled" : noProviderMessage(result.until);
+      const error = result.cancelled
+        ? "Cancelled"
+        : needsVision && !opts.providers.some((p) => p.vision_model !== null)
+          ? NO_VISION_MESSAGE
+          : noProviderMessage(result.until);
       patchMessage(dispatch, assistantId, { error });
       await opts.onPersist();
       return result.cancelled ? { status: "cancelled" } : { status: "no_provider", until: result.until };

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, FolderOpen, Import, Plus, Settings as SettingsIcon, Trash2 } from "lucide-react";
+import { FolderOpen, Import, Plus, Settings as SettingsIcon, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ContextFolders } from "@/features/chat/ContextFolders";
@@ -117,13 +117,6 @@ export function Sidebar({
       </nav>
 
       <div className="mt-auto flex flex-col gap-1 border-t border-border pt-3">
-        <button
-          type="button"
-          onClick={() => onOpenSettings("skills")}
-          className="flex h-10 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-        >
-          <BookOpen className="size-4" /> Skills &amp; commands
-        </button>
         <button
           type="button"
           onClick={() => onOpenSettings()}
