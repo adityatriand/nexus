@@ -37,8 +37,22 @@ pub struct Config {
     pub providers: Vec<ProviderConfig>, // vec order = fallback chain order
     #[serde(default)]
     pub permissions: Permissions,
+    #[serde(default)]
+    pub skills: SkillsConfig,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct SkillsConfig {
+    pub include_claude: bool,
+}
+
+impl Default for SkillsConfig {
+    fn default() -> Self {
+        Self {
+            include_claude: true,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Permissions {
@@ -137,6 +151,7 @@ pub fn default_config() -> Config {
         version: 1,
         providers: default_providers(),
         permissions: Permissions::default(),
+        skills: SkillsConfig::default(),
     }
 }
 
@@ -400,7 +415,8 @@ mod tests {
                 version: 1,
                 providers,
                 permissions: Permissions::default(),
-                    },
+                skills: SkillsConfig::default(),
+            },
         )
         .unwrap();
         let loaded = load(&path).unwrap();

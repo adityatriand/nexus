@@ -51,7 +51,16 @@ export function MessageList({ messages, streamingId, onToolDecision }: Props) {
         if (m.role === "user") {
           return (
             <div key={m.id} className="flex justify-end">
-              <div className="max-w-[75ch] rounded-lg bg-primary px-4 py-3 text-sm text-primary-foreground">{m.content}</div>
+              <div className="max-w-[75ch] rounded-lg bg-primary px-4 py-3 text-sm text-primary-foreground">
+                {m.display ? (
+                  <details>
+                    <summary className="cursor-pointer">{m.display}</summary>
+                    <pre className="mt-2 max-h-60 overflow-auto font-mono text-xs whitespace-pre-wrap">{m.content}</pre>
+                  </details>
+                ) : (
+                  m.content
+                )}
+              </div>
             </div>
           );
         }

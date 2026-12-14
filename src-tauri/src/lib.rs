@@ -2,6 +2,7 @@ mod cmd;
 mod config;
 mod fs_tools;
 mod llm;
+mod skills;
 mod store;
 
 use std::collections::HashMap;
@@ -128,6 +129,50 @@ fn cmd_cancel(request_id: String, state: tauri::State<'_, AppState>) {
     if let Some(flag) = state.cancels.lock().unwrap().get(&request_id) {
         flag.store(true, Ordering::Relaxed);
     }
+}
+
+fn skills_ctx(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>, bool), String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let include = state.config.lock().unwrap().skills.include_claude;
+    Ok((home, state.project.lock().unwrap().clone(), include))
+}
+
+#[tauri::command]
+fn skills_scan(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<skills::SkillList, String> {
+    let (home, project, include) = skills_ctx(&app, &state)?;
+    Ok(skills::scan(&home, project.as_deref(), include))
+}
+
+#[tauri::command]
+fn skills_read(
+    id: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let (home, project, include) = skills_ctx(&app, &state)?;
+    skills::read(&home, project.as_deref(), include, &id)
+}
+
+#[tauri::command]
+fn skills_config_get(state: tauri::State<'_, AppState>) -> config::SkillsConfig {
+    state.config.lock().unwrap().skills.clone()
+}
+
+#[tauri::command]
+fn skills_config_set(
+    include_claude: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<config::SkillsConfig, String> {
+    let mut cfg = state.config.lock().unwrap();
+    cfg.skills.include_claude = include_claude;
+    config::save(&state.path, &cfg)?;
+    Ok(cfg.skills.clone())
 }
 
 #[tauri::command]
@@ -364,6 +409,10 @@ pub fn run() {
             cmd_cancel,
             perms_get,
             perms_set,
+            skills_scan,
+            skills_read,
+            skills_config_get,
+            skills_config_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

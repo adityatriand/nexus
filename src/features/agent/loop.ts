@@ -4,12 +4,12 @@ import type { Dispatch } from "react";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
 import { compact } from "@/features/agent/compact";
 import { protocolPrompt, toTextHistory } from "@/features/agent/textProtocol";
-import { capResult, execRead, permissionOf, TOOLS } from "@/features/agent/tools";
+import { capResult, execRead, permissionOf, TOOLS, USE_SKILL_TOOL } from "@/features/agent/tools";
 import { sendWithFallback, SYSTEM_PROMPT, toWireMessages, type SendMessage, type ToolCall } from "@/features/chat/send";
 import type { Action } from "@/features/chat/store";
 import type { Usage } from "@/features/router/router";
-import type { ChatBody, ChatMessage, ProjectInfo, ProviderView, ToolCard } from "@/lib/tauri";
-import { cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet } from "@/lib/tauri";
+import type { ChatBody, ChatMessage, ProjectInfo, ProviderView, SkillMeta, ToolCard } from "@/lib/tauri";
+import { cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet, skillsRead } from "@/lib/tauri";
 
 export const STEP_LIMIT = 25;
 const MAX_TOKENS = 2048;
@@ -32,9 +32,16 @@ edit_file needs an exact, unique old_text, copied from a prior read_file result 
 Prefer small, targeted edits over rewriting whole files.
 When you are done, answer briefly.`;
 
-function buildSystemPrompt(project: ProjectInfo): string {
+// Only names + descriptions go in the prompt; the model loads the full body with use_skill (S-4).
+export function skillsPromptBlock(skills: SkillMeta[]): string {
+  const lines = skills.slice(0, 40).map((s) => `- ${s.name} — ${s.description.slice(0, 100)}`);
+  return ["Skills — call use_skill(name) when one fits the task:", ...lines].join("\n");
+}
+
+function buildSystemPrompt(project: ProjectInfo, skills: SkillMeta[]): string {
   const parts = [AGENT_RULES, `Project: ${project.name}`, `Repo map:\n${project.repo_map}`];
   if (project.rules) parts.push(`Project rules:\n${project.rules}`);
+  if (skills.length > 0) parts.push(skillsPromptBlock(skills));
   return parts.join("\n\n");
 }
 
@@ -75,6 +82,7 @@ export type RunAgentOpts = {
   pinned: string | null;
   project: ProjectInfo | null;
   history: ChatMessage[];
+  skills: SkillMeta[];
   sessionGrants: { editsAllowed: boolean };
   commandAllowlist: string[];
   onRequestId: (id: string | null) => void;
@@ -110,8 +118,31 @@ async function runTool(tc: ToolCall, opts: RunAgentOpts): Promise<string> {
 
   const permission = permissionOf(tc.name);
   if (permission === null) {
-    const text = "unknown tool; available: read_file, list_dir, search, edit_file, write_file, run_command";
+    const text = "unknown tool; available: read_file, list_dir, search, edit_file, write_file, run_command, use_skill";
     appendToolMessage(opts.dispatch, msgId, tc.id, text);
+    return text;
+  }
+
+  if (permission === "skill") {
+    const name = String(args.name ?? "");
+    const match = opts.skills.find((s) => s.name === name);
+    let text: string;
+    if (!match) {
+      text = `unknown skill; available: ${opts.skills.map((s) => s.name).join(", ") || "(none)"}`;
+    } else {
+      try {
+        text = capResult(await skillsRead(match.id));
+      } catch (e) {
+        text = String(e);
+      }
+    }
+    appendToolMessage(opts.dispatch, msgId, tc.id, text, {
+      name: tc.name,
+      args: tc.args,
+      permission,
+      status: "auto",
+      summary: match ? `loaded skill ${match.name}` : "unknown skill",
+    });
     return text;
   }
 
@@ -234,8 +265,8 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
 
 export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
-  const tools = opts.project ? TOOLS : undefined;
-  const baseSystem = opts.project ? buildSystemPrompt(opts.project) : SYSTEM_PROMPT;
+  const tools = opts.project ? (opts.skills.length > 0 ? [...TOOLS, USE_SKILL_TOOL] : TOOLS) : undefined;
+  const baseSystem = opts.project ? buildSystemPrompt(opts.project, opts.skills) : SYSTEM_PROMPT;
   const apiMessages: SendMessage[] = toSendMessages(opts.history);
   let usage = opts.usage;
   // per-run bookkeeping for the "broken tool call twice" fallback (F-2/AC-8)

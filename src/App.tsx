@@ -3,8 +3,9 @@ import { Splash } from "@/components/Splash";
 import { WorkspacePage } from "@/features/chat/WorkspacePage";
 import { ProvidersPage } from "@/features/providers/ProvidersPage";
 import { PermissionsPage } from "@/features/settings/PermissionsPage";
+import { SkillsPage } from "@/features/skills/SkillsPage";
 
-type Page = "workspace" | "providers" | "permissions";
+type Page = "workspace" | "providers" | "permissions" | "skills";
 
 export default function App() {
   const [splash, setSplash] = useState(true);
@@ -51,6 +52,16 @@ export default function App() {
             >
               Permissions
             </button>
+            <button
+              type="button"
+              aria-current={page === "skills" ? "page" : undefined}
+              onClick={() => setPage("skills")}
+              className={`flex h-10 items-center rounded-md px-3 text-left text-sm ${
+                page === "skills" ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground"
+              }`}
+            >
+              Skills & commands
+            </button>
           </nav>
         </aside>
         <div className="flex flex-1 flex-col overflow-hidden">
@@ -59,6 +70,7 @@ export default function App() {
             {page === "workspace" && <WorkspacePage />}
             {page === "providers" && <ProvidersPage />}
             {page === "permissions" && <PermissionsPage />}
+            {page === "skills" && <SkillsPage />}
           </main>
         </div>
       </div>

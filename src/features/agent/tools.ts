@@ -86,7 +86,20 @@ export const TOOLS: ToolSchema[] = [
   },
 ];
 
-export type Permission = "read" | "edit" | "command";
+export const USE_SKILL_TOOL: ToolSchema = {
+  type: "function",
+  function: {
+    name: "use_skill",
+    description: "Load the full instructions for a skill by name, when one fits the task.",
+    parameters: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    },
+  },
+};
+
+export type Permission = "read" | "edit" | "command" | "skill";
 
 export function permissionOf(name: string): Permission | null {
   switch (name) {
@@ -99,6 +112,8 @@ export function permissionOf(name: string): Permission | null {
       return "edit";
     case "run_command":
       return "command";
+    case "use_skill":
+      return "skill";
     default:
       return null;
   }

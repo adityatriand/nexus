@@ -100,7 +100,7 @@ export type ToolCardStatus = "auto" | "pending" | "applied" | "denied" | "failed
 export type ToolCard = {
   name: string;
   args: string;
-  permission: "read" | "edit" | "command";
+  permission: "read" | "edit" | "command" | "skill";
   status: ToolCardStatus;
   summary: string;
   diff?: string;
@@ -111,6 +111,7 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "tool";
   content: string;
+  display?: string;
   provider?: string;
   model?: string;
   error?: string;
@@ -218,4 +219,33 @@ export function permsGet(): Promise<Permissions> {
 
 export function permsSet(commandAllowlist: string[]): Promise<Permissions> {
   return invoke("perms_set", { commandAllowlist });
+}
+
+export type SkillMeta = {
+  id: string;
+  kind: "skill" | "command";
+  name: string;
+  description: string;
+  argument_hint: string | null;
+  source: "project" | "nexus" | "claude";
+};
+
+export type SkillList = { skills: SkillMeta[]; commands: SkillMeta[] };
+
+export type SkillsConfig = { include_claude: boolean };
+
+export function skillsScan(): Promise<SkillList> {
+  return invoke("skills_scan", {});
+}
+
+export function skillsRead(id: string): Promise<string> {
+  return invoke("skills_read", { id });
+}
+
+export function skillsConfigGet(): Promise<SkillsConfig> {
+  return invoke("skills_config_get", {});
+}
+
+export function skillsConfigSet(includeClaude: boolean): Promise<SkillsConfig> {
+  return invoke("skills_config_set", { includeClaude });
 }

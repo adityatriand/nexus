@@ -8,7 +8,7 @@ import { RouterPanel } from "@/features/chat/RouterPanel";
 import { Sidebar } from "@/features/chat/Sidebar";
 import { useChatStore } from "@/features/chat/store";
 import { pick, type Usage } from "@/features/router/router";
-import type { ChatMessage, ProjectInfo, ProviderView, Session } from "@/lib/tauri";
+import type { ChatMessage, ProjectInfo, ProviderView, Session, SkillList } from "@/lib/tauri";
 import {
   configGet,
   llmCancel,
@@ -18,6 +18,7 @@ import {
   sessionLoad,
   sessionSave,
   sessionsList,
+  skillsScan,
   usageLoad,
 } from "@/lib/tauri";
 
@@ -42,6 +43,12 @@ export function WorkspacePage() {
 
   const [project, setProject] = useState<ProjectInfo | null>(null);
   const [projectError, setProjectError] = useState("");
+  const [skills, setSkills] = useState<SkillList>({ skills: [], commands: [] });
+  const loadSkills = useCallback(() => {
+    skillsScan()
+      .then(setSkills)
+      .catch(() => {});
+  }, []);
   // "Allow edits this session" is in-memory only, for the running session; a new session starts with it off
   const sessionGrantsRef = useRef<{ editsAllowed: boolean }>({ editsAllowed: false });
   const [editsAllowedView, setEditsAllowedView] = useState(false);
@@ -59,7 +66,8 @@ export function WorkspacePage() {
     sessionsList().then((s) => dispatch({ type: "sessions", sessions: s }));
     usageLoad().then((u) => setUsage(u as Usage));
     permsGet().then((p) => setCommandAllowlist(p.command_allowlist));
-  }, [dispatch]);
+    loadSkills();
+  }, [dispatch, loadSkills]);
 
   const persistSession = useCallback(async () => {
     if (currentRef.current) await sessionSave(currentRef.current);
@@ -96,6 +104,7 @@ export function WorkspacePage() {
         try {
           setProject(await projectOpen(session.project_root));
           setProjectError("");
+          loadSkills();
         } catch (e) {
           setProject(null);
           setProjectError(String(e));
@@ -104,7 +113,7 @@ export function WorkspacePage() {
         setProject(null);
       }
     },
-    [dispatch],
+    [dispatch, loadSkills],
   );
 
   const handleDelete = useCallback(
@@ -132,6 +141,7 @@ export function WorkspacePage() {
       const info = await projectOpen(path);
       setProject(info);
       setProjectError("");
+      loadSkills();
       if (state.current) {
         const next = { ...state.current, project_root: info.root };
         dispatch({ type: "open", session: next });
@@ -140,7 +150,7 @@ export function WorkspacePage() {
     } catch (e) {
       setProjectError(String(e));
     }
-  }, [dispatch, state.current]);
+  }, [dispatch, loadSkills, state.current]);
 
   const handleStop = useCallback(async () => {
     cancelledRef.current = true;
@@ -152,12 +162,12 @@ export function WorkspacePage() {
   }, []);
 
   const handleSend = useCallback(
-    async (text: string) => {
+    async (content: string, display?: string) => {
       const session = state.current;
       if (!session) return;
-      const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content: text, created_at: Date.now() };
+      const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content, display, created_at: Date.now() };
       dispatch({ type: "append", message: userMsg });
-      if (!session.title) dispatch({ type: "title", title: text.slice(0, 60) });
+      if (!session.title) dispatch({ type: "title", title: (display ?? content).slice(0, 60) });
 
       cancelledRef.current = false;
       setSending(true);
@@ -170,6 +180,7 @@ export function WorkspacePage() {
         pinned: session.pinned_provider,
         project,
         history: [...session.messages, userMsg],
+        skills: skills.skills,
         sessionGrants: sessionGrantsRef.current,
         commandAllowlist,
         onRequestId: (id) => {
@@ -192,7 +203,7 @@ export function WorkspacePage() {
       setEditsAllowedView(sessionGrantsRef.current.editsAllowed);
       dispatch({ type: "sessions", sessions: await sessionsList() });
     },
-    [commandAllowlist, dispatch, persistSession, project, providers, requestApproval, state.current, usage],
+    [commandAllowlist, dispatch, persistSession, project, providers, requestApproval, skills.skills, state.current, usage],
   );
 
   const providersWithKeys = providers.filter((p) => p.has_key);
@@ -255,6 +266,7 @@ export function WorkspacePage() {
               disabled={sending || noneAvailable?.provider === null}
               sending={sending}
               projectRoot={project?.root ?? null}
+              skills={skills}
               onSend={handleSend}
               onStop={handleStop}
             />
