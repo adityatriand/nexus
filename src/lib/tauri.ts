@@ -173,7 +173,9 @@ export function sessionDelete(id: string): Promise<void> {
   return invoke("session_delete", { id });
 }
 
-export type ProjectInfo = { root: string; name: string; repo_map: string; rules: string | null };
+export type ContextFolder = { path: string; tree: string; readme: string | null };
+
+export type ProjectInfo = { root: string; name: string; repo_map: string; rules: string | null; context: ContextFolder[] };
 export type ReadResult = { path: string; text: string; start: number; end: number; total_lines: number };
 export type Hit = { path: string; line: number; text: string };
 export type Preview = { path: string; before: string; after: string; before_hash: string };
@@ -258,4 +260,31 @@ export function skillsConfigGet(): Promise<SkillsConfig> {
 
 export function skillsConfigSet(includeClaude: boolean): Promise<SkillsConfig> {
   return invoke("skills_config_set", { includeClaude });
+}
+
+export type ChatMeta = {
+  id: string;
+  source: "claude" | "cursor";
+  title: string;
+  project_path: string | null;
+  updated_at: number;
+  messages: number;
+};
+
+export type ImportedMessage = { role: "user" | "assistant"; text: string };
+
+export function importList(source: "claude" | "cursor"): Promise<ChatMeta[]> {
+  return invoke("import_list", { source });
+}
+
+export function importRead(source: "claude" | "cursor", id: string): Promise<ImportedMessage[]> {
+  return invoke("import_read", { source, id });
+}
+
+export function contextGet(): Promise<ContextFolder[]> {
+  return invoke("context_get", {});
+}
+
+export function contextSet(paths: string[]): Promise<ContextFolder[]> {
+  return invoke("context_set", { paths });
 }

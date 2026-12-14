@@ -1,11 +1,13 @@
 mod cmd;
 mod config;
 mod fs_tools;
+mod import;
 mod llm;
 mod skills;
 mod store;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
@@ -17,6 +19,8 @@ struct AppState {
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     // Set only by project_open; tool commands never take a root from the webview
     project: Mutex<Option<std::path::PathBuf>>,
+    // Read-only extra roots for the open project; saved per project root in config
+    context: Mutex<Vec<PathBuf>>,
 }
 
 fn project_root(state: &AppState) -> Result<std::path::PathBuf, String> {
@@ -28,13 +32,35 @@ fn project_root(state: &AppState) -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "no project open".to_string())
 }
 
+fn context_roots(state: &AppState) -> Vec<PathBuf> {
+    state.context.lock().unwrap().clone()
+}
+
 #[tauri::command]
 fn project_open(
     path: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<fs_tools::ProjectInfo, String> {
-    let info = fs_tools::project_open(&path)?;
+    let mut info = fs_tools::project_open(&path)?;
     *state.project.lock().unwrap() = Some(std::path::PathBuf::from(&info.root));
+    let saved = state
+        .config
+        .lock()
+        .unwrap()
+        .project_context
+        .get(&info.root)
+        .cloned()
+        .unwrap_or_default();
+    let context: Vec<PathBuf> = saved
+        .into_iter()
+        .filter_map(|p| Path::new(&p).canonicalize().ok())
+        .filter(|p| p.is_dir())
+        .collect();
+    info.context = context
+        .iter()
+        .map(|p| fs_tools::build_context_folder(p))
+        .collect();
+    *state.context.lock().unwrap() = context;
     Ok(info)
 }
 
@@ -45,7 +71,13 @@ fn fs_read(
     end: Option<usize>,
     state: tauri::State<'_, AppState>,
 ) -> Result<fs_tools::ReadResult, String> {
-    fs_tools::read(&project_root(&state)?, &path, start, end)
+    fs_tools::read(
+        &project_root(&state)?,
+        &context_roots(&state),
+        &path,
+        start,
+        end,
+    )
 }
 
 #[tauri::command]
@@ -54,7 +86,7 @@ fn fs_list(
     depth: Option<usize>,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
-    fs_tools::list(&project_root(&state)?, &path, depth)
+    fs_tools::list(&project_root(&state)?, &context_roots(&state), &path, depth)
 }
 
 #[tauri::command]
@@ -63,7 +95,55 @@ fn fs_search(
     glob: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<fs_tools::Hit>, String> {
-    fs_tools::search(&project_root(&state)?, &pattern, glob.as_deref())
+    fs_tools::search(
+        &project_root(&state)?,
+        &context_roots(&state),
+        &pattern,
+        glob.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn context_get(state: tauri::State<'_, AppState>) -> Vec<fs_tools::ContextFolder> {
+    context_roots(&state)
+        .iter()
+        .map(|p| fs_tools::build_context_folder(p))
+        .collect()
+}
+
+#[tauri::command]
+fn context_set(
+    paths: Vec<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<fs_tools::ContextFolder>, String> {
+    let root = project_root(&state)?;
+    let mut resolved: Vec<PathBuf> = Vec::new();
+    for p in paths {
+        let real = Path::new(&p).canonicalize().map_err(|e| e.to_string())?;
+        if !real.is_dir() {
+            return Err(format!("{} is not a directory", p));
+        }
+        if !resolved.contains(&real) {
+            resolved.push(real);
+        }
+    }
+    resolved.truncate(5);
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.project_context.insert(
+            root.to_string_lossy().to_string(),
+            resolved
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+        );
+        config::save(&state.path, &cfg)?;
+    }
+    *state.context.lock().unwrap() = resolved.clone();
+    Ok(resolved
+        .iter()
+        .map(|p| fs_tools::build_context_folder(p))
+        .collect())
 }
 
 #[tauri::command]
@@ -173,6 +253,38 @@ fn skills_config_set(
     cfg.skills.include_claude = include_claude;
     config::save(&state.path, &cfg)?;
     Ok(cfg.skills.clone())
+}
+
+#[tauri::command]
+async fn import_list(
+    source: String,
+    app: tauri::AppHandle,
+) -> Result<Vec<import::ChatMeta>, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || match source.as_str() {
+        "claude" => Ok(import::claude_list(&home)),
+        "cursor" => Ok(import::cursor_list(&home)),
+        _ => Err("unknown source".to_string()),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn import_read(
+    source: String,
+    id: String,
+    app: tauri::AppHandle,
+) -> Result<Vec<import::ImportedMessage>, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    // Cursor's state.vscdb can be large; runs off the async runtime's own thread
+    tauri::async_runtime::spawn_blocking(move || match source.as_str() {
+        "claude" => import::claude_read(&home, &id),
+        "cursor" => import::cursor_read(&home, &id),
+        _ => Err("unknown source".to_string()),
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -373,6 +485,7 @@ pub fn run() {
                 config: Mutex::new(cfg),
                 cancels: Mutex::new(HashMap::new()),
                 project: Mutex::new(None),
+                context: Mutex::new(Vec::new()),
             });
             Ok(())
         })
@@ -408,6 +521,10 @@ pub fn run() {
             skills_read,
             skills_config_get,
             skills_config_set,
+            import_list,
+            import_read,
+            context_get,
+            context_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

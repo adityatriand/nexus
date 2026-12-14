@@ -64,12 +64,33 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Read-only reach: `root` first, then — only for an absolute `rel` — each context root in turn.
+/// Returns the resolved path and, if a context root served it, that root (for absolute-path output).
+fn resolve_with_context<'a>(
+    root: &Path,
+    context: &'a [PathBuf],
+    rel: &str,
+) -> Result<(PathBuf, Option<&'a Path>), String> {
+    if let Ok(real) = resolve(root, rel) {
+        return Ok((real, None));
+    }
+    if Path::new(rel).is_absolute() {
+        for c in context {
+            if let Ok(real) = resolve(c, rel) {
+                return Ok((real, Some(c.as_path())));
+            }
+        }
+    }
+    Err("path outside project".to_string())
+}
+
 #[derive(Serialize)]
 pub struct ProjectInfo {
     pub root: String,
     pub name: String,
     pub repo_map: String,
     pub rules: Option<String>,
+    pub context: Vec<ContextFolder>,
 }
 
 pub fn project_open(path: &str) -> Result<ProjectInfo, String> {
@@ -87,7 +108,65 @@ pub fn project_open(path: &str) -> Result<ProjectInfo, String> {
         rules: build_rules(&root),
         root: root.to_string_lossy().to_string(),
         name,
+        context: Vec::new(),
     })
+}
+
+#[derive(Serialize)]
+pub struct ContextFolder {
+    pub path: String,
+    pub tree: String,
+    pub readme: Option<String>,
+}
+
+pub fn build_context_folder(root: &Path) -> ContextFolder {
+    ContextFolder {
+        path: root.to_string_lossy().to_string(),
+        tree: build_context_tree(root),
+        readme: build_context_readme(root),
+    }
+}
+
+/// Depth 2, gitignore-aware, dirs first, capped at 60 entries / 1,500 chars.
+fn build_context_tree(root: &Path) -> String {
+    let mut entries: Vec<(String, bool)> = Vec::new();
+    let walker = ignore::WalkBuilder::new(root).max_depth(Some(2)).build();
+    for result in walker {
+        let Ok(entry) = result else { continue };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        entries.push((rel.to_string_lossy().to_string(), is_dir));
+    }
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut lines: Vec<String> = Vec::new();
+    let mut chars = 0;
+    for (p, is_dir) in entries {
+        let line = if is_dir { format!("{}/", p) } else { p };
+        if lines.len() >= 60 || chars + line.len() + 1 > 1500 {
+            break;
+        }
+        chars += line.len() + 1;
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+fn build_context_readme(root: &Path) -> Option<String> {
+    for file in ["README.md", "OVERVIEW.md", "index.md"] {
+        if let Ok(mut text) = fs::read_to_string(root.join(file)) {
+            if text.chars().count() > 3000 {
+                text = text.chars().take(3000).collect();
+                text.push_str("\n… (truncated)");
+            }
+            return Some(text);
+        }
+    }
+    None
 }
 
 fn build_repo_map(root: &Path) -> String {
@@ -172,11 +251,12 @@ fn is_secret_file(path: &Path) -> bool {
 
 pub fn read(
     root: &Path,
+    context: &[PathBuf],
     path: &str,
     start: Option<usize>,
     end: Option<usize>,
 ) -> Result<ReadResult, String> {
-    let real = resolve(root, path)?;
+    let (real, _) = resolve_with_context(root, context, path)?;
     if is_secret_file(&real) {
         return Err("refused: .env files hold secrets and are never sent to a model".to_string());
     }
@@ -224,8 +304,13 @@ pub fn read(
     })
 }
 
-pub fn list(root: &Path, path: &str, depth: Option<usize>) -> Result<Vec<String>, String> {
-    let real = resolve(root, path)?;
+pub fn list(
+    root: &Path,
+    context: &[PathBuf],
+    path: &str,
+    depth: Option<usize>,
+) -> Result<Vec<String>, String> {
+    let (real, context_root) = resolve_with_context(root, context, path)?;
     let depth = depth.unwrap_or(1).clamp(1, 3);
     let mut entries: Vec<String> = Vec::new();
     let walker = ignore::WalkBuilder::new(&real)
@@ -236,11 +321,17 @@ pub fn list(root: &Path, path: &str, depth: Option<usize>) -> Result<Vec<String>
         if entry.depth() == 0 {
             continue;
         }
-        let Ok(rel) = entry.path().strip_prefix(root) else {
-            continue;
-        };
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        let s = rel.to_string_lossy().to_string();
+        // a context-root hit has no useful path relative to the project root, so it stays absolute
+        let s = match context_root {
+            Some(_) => entry.path().to_string_lossy().to_string(),
+            None => {
+                let Ok(rel) = entry.path().strip_prefix(root) else {
+                    continue;
+                };
+                rel.to_string_lossy().to_string()
+            }
+        };
         entries.push(if is_dir { format!("{}/", s) } else { s });
     }
     entries.sort();
@@ -255,18 +346,22 @@ pub struct Hit {
     pub text: String,
 }
 
-pub fn search(root: &Path, pattern: &str, glob: Option<&str>) -> Result<Vec<Hit>, String> {
-    let re = regex::Regex::new(pattern).map_err(|e| format!("invalid regex: {}", e))?;
-
-    let mut builder = ignore::WalkBuilder::new(root);
+/// Searches one directory; `strip_root` turns a hit path relative (project root), `None` keeps it absolute (context root).
+fn search_dir(
+    dir: &Path,
+    strip_root: Option<&Path>,
+    re: &regex::Regex,
+    glob: Option<&str>,
+    hits: &mut Vec<Hit>,
+) -> Result<(), String> {
+    let mut builder = ignore::WalkBuilder::new(dir);
     if let Some(g) = glob {
-        let mut overrides = ignore::overrides::OverrideBuilder::new(root);
+        let mut overrides = ignore::overrides::OverrideBuilder::new(dir);
         overrides.add(g).map_err(|e| e.to_string())?;
         let overrides = overrides.build().map_err(|e| e.to_string())?;
         builder.overrides(overrides);
     }
 
-    let mut hits = Vec::new();
     'outer: for result in builder.build() {
         let Ok(entry) = result else { continue };
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -283,17 +378,20 @@ pub fn search(root: &Path, pattern: &str, glob: Option<&str>) -> Result<Vec<Hit>
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        let rel = entry
-            .path()
-            .strip_prefix(root)
-            .unwrap_or(entry.path())
-            .to_string_lossy()
-            .to_string();
+        let path = match strip_root {
+            Some(root) => entry
+                .path()
+                .strip_prefix(root)
+                .unwrap_or(entry.path())
+                .to_string_lossy()
+                .to_string(),
+            None => entry.path().to_string_lossy().to_string(),
+        };
         for (i, line) in text.lines().enumerate() {
             if re.is_match(line) {
                 let trimmed: String = line.trim().chars().take(200).collect();
                 hits.push(Hit {
-                    path: rel.clone(),
+                    path: path.clone(),
                     line: i + 1,
                     text: trimmed,
                 });
@@ -302,6 +400,24 @@ pub fn search(root: &Path, pattern: &str, glob: Option<&str>) -> Result<Vec<Hit>
                 }
             }
         }
+    }
+    Ok(())
+}
+
+pub fn search(
+    root: &Path,
+    context: &[PathBuf],
+    pattern: &str,
+    glob: Option<&str>,
+) -> Result<Vec<Hit>, String> {
+    let re = regex::Regex::new(pattern).map_err(|e| format!("invalid regex: {}", e))?;
+    let mut hits = Vec::new();
+    search_dir(root, Some(root), &re, glob, &mut hits)?;
+    for c in context {
+        if hits.len() >= 50 {
+            break;
+        }
+        search_dir(c, None, &re, glob, &mut hits)?;
     }
     Ok(hits)
 }
@@ -483,7 +599,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(root.join("f.txt"), &text).unwrap();
-        let result = read(&root, "f.txt", None, None).unwrap();
+        let result = read(&root, &[], "f.txt", None, None).unwrap();
         assert_eq!(result.total_lines, 450);
         assert_eq!(result.end, 400);
         assert!(result.text.starts_with("    1| line1"));
@@ -491,7 +607,7 @@ mod tests {
 
         fs::write(root.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
         assert_eq!(
-            read(&root, "bin.dat", None, None).unwrap_err(),
+            read(&root, &[], "bin.dat", None, None).unwrap_err(),
             "binary file"
         );
     }
@@ -501,23 +617,59 @@ mod tests {
         let root = temp_root();
         fs::write(root.join("a.txt"), "hello world\nfoo").unwrap();
         fs::write(root.join("a.rs"), "hello rust").unwrap();
-        let hits = search(&root, "hello", None).unwrap();
+        let hits = search(&root, &[], "hello", None).unwrap();
         assert_eq!(hits.len(), 2);
 
-        let hits = search(&root, "hello", Some("*.rs")).unwrap();
+        let hits = search(&root, &[], "hello", Some("*.rs")).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "a.rs");
 
         let many: String = (0..60).map(|_| "match\n").collect();
         fs::write(root.join("many.txt"), many).unwrap();
-        let hits = search(&root, "match", None).unwrap();
+        let hits = search(&root, &[], "match", None).unwrap();
         assert_eq!(hits.len(), 50);
 
         assert!(
-            search(&root, "(", None)
+            search(&root, &[], "(", None)
                 .unwrap_err()
                 .starts_with("invalid regex:")
         );
+    }
+
+    #[test]
+    fn read_list_search_reach_context_root_but_not_outside_it() {
+        let root = temp_root();
+        let context_root = temp_root();
+        fs::write(context_root.join("notes.md"), "hello from context").unwrap();
+        fs::create_dir_all(context_root.join("sub")).unwrap();
+        fs::write(context_root.join("sub/more.md"), "hello again").unwrap();
+        let context = vec![context_root.clone()];
+        let outside = temp_root();
+        fs::write(outside.join("nope.md"), "hello elsewhere").unwrap();
+
+        let abs = context_root.join("notes.md").to_string_lossy().to_string();
+        let result = read(&root, &context, &abs, None, None).unwrap();
+        assert!(result.text.contains("hello from context"));
+        assert!(read(&root, &[], &abs, None, None).is_err()); // no context configured: outside root
+
+        let outside_abs = outside.join("nope.md").to_string_lossy().to_string();
+        assert!(read(&root, &context, &outside_abs, None, None).is_err());
+
+        let entries = list(&root, &context, &context_root.to_string_lossy(), Some(2)).unwrap();
+        assert!(entries.contains(&context_root.join("notes.md").to_string_lossy().to_string()));
+
+        let hits = search(&root, &context, "hello", None).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|h| h.path == abs));
+    }
+
+    #[test]
+    fn apply_refuses_context_path() {
+        let root = temp_root();
+        let context_root = temp_root();
+        fs::write(context_root.join("f.txt"), "x").unwrap();
+        let abs = context_root.join("f.txt").to_string_lossy().to_string();
+        assert!(apply(&root, &abs, "y", &sha("x")).is_err());
     }
 
     #[test]
@@ -566,5 +718,17 @@ mod tests {
         assert!(!info.repo_map.contains("ignored.txt"));
         assert!(info.repo_map.contains("… (") && info.repo_map.contains(" more)"));
         assert_eq!(info.rules, Some("# AGENTS.md\nrules".to_string()));
+    }
+
+    #[test]
+    fn context_folder_lists_dirs_first_and_reads_readme() {
+        let root = temp_root();
+        fs::write(root.join("b.txt"), "x").unwrap();
+        fs::create_dir_all(root.join("a_dir")).unwrap();
+        fs::write(root.join("README.md"), "about this folder").unwrap();
+        let folder = build_context_folder(&root);
+        assert_eq!(folder.path, root.to_string_lossy().to_string());
+        assert!(folder.tree.starts_with("a_dir/"));
+        assert_eq!(folder.readme, Some("about this folder".to_string()));
     }
 }

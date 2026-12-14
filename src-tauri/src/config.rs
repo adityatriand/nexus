@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -39,6 +39,9 @@ pub struct Config {
     pub permissions: Permissions,
     #[serde(default)]
     pub skills: SkillsConfig,
+    // keyed by canonical project root
+    #[serde(default)]
+    pub project_context: HashMap<String, Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -152,6 +155,7 @@ pub fn default_config() -> Config {
         providers: default_providers(),
         permissions: Permissions::default(),
         skills: SkillsConfig::default(),
+        project_context: HashMap::new(),
     }
 }
 
@@ -546,6 +550,7 @@ mod tests {
                 providers,
                 permissions: Permissions::default(),
                 skills: SkillsConfig::default(),
+                project_context: HashMap::new(),
             },
         )
         .unwrap();

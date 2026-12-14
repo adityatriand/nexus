@@ -11,8 +11,9 @@ import { MessageList } from "@/features/chat/MessageList";
 import { RouterPanel } from "@/features/chat/RouterPanel";
 import { Sidebar } from "@/features/chat/Sidebar";
 import { useChatStore } from "@/features/chat/store";
+import { ImportChatDialog } from "@/features/import/ImportChatDialog";
 import { pick, type Usage } from "@/features/router/router";
-import type { ChatMessage, ProjectInfo, ProviderView, Session, SkillList } from "@/lib/tauri";
+import type { ChatMessage, ContextFolder, ProjectInfo, ProviderView, Session, SkillList } from "@/lib/tauri";
 import {
   configGet,
   llmCancel,
@@ -63,6 +64,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   const [commandAllowlist, setCommandAllowlist] = useState<string[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [routerOpen, setRouterOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   // pending tool approvals, resolved by the ApprovalCard's buttons
   const approvalsRef = useRef<Map<string, (decision: ApprovalDecision) => void>>(new Map());
 
@@ -161,6 +163,25 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       setProjectError(String(e));
     }
   }, [dispatch, loadSkills, state.current]);
+
+  const handleContextChange = useCallback((context: ContextFolder[]) => {
+    setProject((p) => (p ? { ...p, context } : p));
+  }, []);
+
+  const handleImportContinue = useCallback(
+    async (session: Session, importedProject: ProjectInfo | null) => {
+      dispatch({ type: "open", session });
+      setProject(importedProject);
+      setProjectError("");
+      sessionGrantsRef.current.editsAllowed = false;
+      setEditsAllowedView(false);
+      if (importedProject) loadSkills();
+      await sessionSave(session);
+      dispatch({ type: "sessions", sessions: await sessionsList() });
+      document.getElementById("composer")?.focus();
+    },
+    [dispatch, loadSkills],
+  );
 
   const handleStop = useCallback(async () => {
     cancelledRef.current = true;
@@ -264,6 +285,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
           onDelete={handleDelete}
           onOpenProject={handleOpenProject}
           onOpenSettings={onOpenSettings}
+          onImportChat={() => setImportOpen(true)}
+          onContextChange={handleContextChange}
         />
       </aside>
 
@@ -287,9 +310,16 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
             onDelete={handleDelete}
             onOpenProject={handleOpenProject}
             onOpenSettings={onOpenSettings}
+            onImportChat={() => {
+              setImportOpen(true);
+              setSidebarOpen(false);
+            }}
+            onContextChange={handleContextChange}
           />
         </SheetContent>
       </Sheet>
+
+      <ImportChatDialog open={importOpen} onOpenChange={setImportOpen} onContinue={handleImportContinue} />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div data-tauri-drag-region className="flex h-9 shrink-0 items-center gap-1 px-1">

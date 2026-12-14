@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { BookOpen, FolderOpen, Plus, Settings as SettingsIcon, Trash2 } from "lucide-react";
+import { BookOpen, FolderOpen, Import, Plus, Settings as SettingsIcon, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ContextFolders } from "@/features/chat/ContextFolders";
 import { dayKey } from "@/features/router/router";
-import type { ProjectInfo, SessionSummary } from "@/lib/tauri";
+import type { ContextFolder, ProjectInfo, SessionSummary } from "@/lib/tauri";
 
 type Props = {
   sessions: SessionSummary[];
@@ -14,11 +15,24 @@ type Props = {
   onDelete: (id: string) => void;
   onOpenProject: () => void;
   onOpenSettings: (section?: string) => void;
+  onImportChat: () => void;
+  onContextChange: (context: ContextFolder[]) => void;
 };
 
 const DAY_MS = 86_400_000;
 
-export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete, onOpenProject, onOpenSettings }: Props) {
+export function Sidebar({
+  sessions,
+  currentId,
+  project,
+  onNew,
+  onOpen,
+  onDelete,
+  onOpenProject,
+  onOpenSettings,
+  onImportChat,
+  onContextChange,
+}: Props) {
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
   const now = Date.now();
   const today = dayKey("local", now);
@@ -82,9 +96,19 @@ export function Sidebar({ sessions, currentId, project, onNew, onOpen, onDelete,
         )}
       </button>
 
+      {project && <ContextFolders folders={project.context} onChange={onContextChange} />}
+
       <Button type="button" className="h-11" title="New session (⌘N)" onClick={onNew}>
         <Plus /> New session
       </Button>
+
+      <button
+        type="button"
+        onClick={onImportChat}
+        className="flex h-9 items-center gap-2 rounded-md px-2 text-left text-sm text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+      >
+        <Import className="size-4 shrink-0" /> Import chat
+      </button>
 
       <nav aria-label="Sessions" className="flex flex-col gap-3 overflow-y-auto">
         {group("Today", todays)}

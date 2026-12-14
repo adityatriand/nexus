@@ -8,7 +8,7 @@ import { capResult, execRead, permissionOf, TOOLS, USE_SKILL_TOOL } from "@/feat
 import { sendWithFallback, SYSTEM_PROMPT, toWireMessages, type SendMessage, type ToolCall } from "@/features/chat/send";
 import type { Action } from "@/features/chat/store";
 import type { Usage } from "@/features/router/router";
-import type { ChatBody, ChatMessage, ProjectInfo, ProviderView, SkillMeta, ToolCard } from "@/lib/tauri";
+import type { ChatBody, ChatMessage, ContextFolder, ProjectInfo, ProviderView, SkillMeta, ToolCard } from "@/lib/tauri";
 import { cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet, skillsRead } from "@/lib/tauri";
 
 export const STEP_LIMIT = 25;
@@ -38,9 +38,23 @@ export function skillsPromptBlock(skills: SkillMeta[]): string {
   return ["Skills — call use_skill(name) when one fits the task:", ...lines].join("\n");
 }
 
+const CONTEXT_README_CAP = 1500;
+const CONTEXT_SECTION_CAP = 5000;
+
+// Context folders are read-only notes (e.g. grill-me docs) the agent should read before exploring the code.
+export function contextFoldersPromptBlock(context: ContextFolder[]): string {
+  const lines = context.map((f) => [`- ${f.path}`, f.tree, f.readme ? f.readme.slice(0, CONTEXT_README_CAP) : ""].filter(Boolean).join("\n"));
+  const block = [
+    "Context folders — read-only notes about this project. Read the relevant ones BEFORE exploring the code; use absolute paths with read_file/list_dir:",
+    ...lines,
+  ].join("\n");
+  return block.length > CONTEXT_SECTION_CAP ? `${block.slice(0, CONTEXT_SECTION_CAP)}\n… (truncated)` : block;
+}
+
 function buildSystemPrompt(project: ProjectInfo, skills: SkillMeta[]): string {
   const parts = [AGENT_RULES, `Project: ${project.name}`, `Repo map:\n${project.repo_map}`];
   if (project.rules) parts.push(`Project rules:\n${project.rules}`);
+  if (project.context.length > 0) parts.push(contextFoldersPromptBlock(project.context));
   if (skills.length > 0) parts.push(skillsPromptBlock(skills));
   return parts.join("\n\n");
 }
