@@ -1,10 +1,14 @@
 import { useCallback, useState } from "react";
 import { Splash } from "@/components/Splash";
+import { WorkspacePage } from "@/features/chat/WorkspacePage";
 import { ProvidersPage } from "@/features/providers/ProvidersPage";
+
+type Page = "workspace" | "providers";
 
 export default function App() {
   const [splash, setSplash] = useState(true);
   const hideSplash = useCallback(() => setSplash(false), []);
+  const [page, setPage] = useState<Page>("workspace");
 
   return (
     <>
@@ -18,16 +22,21 @@ export default function App() {
           <nav aria-label="Primary" className="flex flex-col gap-1 px-2">
             <button
               type="button"
-              disabled
-              title="Phase 2"
-              className="flex h-10 items-center rounded-md px-3 text-left text-sm text-muted-foreground disabled:opacity-50"
+              aria-current={page === "workspace" ? "page" : undefined}
+              onClick={() => setPage("workspace")}
+              className={`flex h-10 items-center rounded-md px-3 text-left text-sm ${
+                page === "workspace" ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground"
+              }`}
             >
               Workspace
             </button>
             <button
               type="button"
-              aria-current="page"
-              className="flex h-10 items-center rounded-md bg-accent px-3 text-left text-sm font-medium text-accent-foreground"
+              aria-current={page === "providers" ? "page" : undefined}
+              onClick={() => setPage("providers")}
+              className={`flex h-10 items-center rounded-md px-3 text-left text-sm ${
+                page === "providers" ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground"
+              }`}
             >
               Providers
             </button>
@@ -35,8 +44,8 @@ export default function App() {
         </aside>
         <div className="flex flex-1 flex-col overflow-hidden">
           <div data-tauri-drag-region className="h-[28px] shrink-0" />
-          <main className="flex-1 overflow-y-auto">
-            <ProvidersPage />
+          <main className={`flex-1 ${page === "workspace" ? "overflow-hidden" : "overflow-y-auto"}`}>
+            {page === "workspace" ? <WorkspacePage /> : <ProvidersPage />}
           </main>
         </div>
       </div>

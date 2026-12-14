@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest";
+import type { ProviderView } from "@/lib/tauri";
+import { classify, dayKey, monthKey, pick, recordFallback, recordResult, recordSend, stateOf, type Usage } from "@/features/router/router";
+
+function provider(overrides: Partial<ProviderView> & { id: string }): ProviderView {
+  return {
+    name: overrides.id,
+    base_url: "https://example.com",
+    enabled: true,
+    has_key: true,
+    key_hint: null,
+    model: "model-a",
+    account_id: null,
+    needs_account_id: false,
+    rpm: null,
+    daily: null,
+    monthly: null,
+    context_tokens: 8000,
+    native_tools: false,
+    note: "",
+    ...overrides,
+  };
+}
+
+describe("pick", () => {
+  it("walks providers in config order", () => {
+    const providers = [provider({ id: "a" }), provider({ id: "b" })];
+    const result = pick(providers, {}, 0, { invalid: new Set(), tried: new Set() });
+    expect(result.provider?.id).toBe("a");
+  });
+
+  it("skips disabled and no-key providers", () => {
+    const providers = [provider({ id: "a", enabled: false }), provider({ id: "b", has_key: false }), provider({ id: "c" })];
+    const result = pick(providers, {}, 0, { invalid: new Set(), tried: new Set() });
+    expect(result.provider?.id).toBe("c");
+  });
+
+  it("only considers the pinned provider", () => {
+    const providers = [provider({ id: "a" }), provider({ id: "b" })];
+    const result = pick(providers, {}, 0, { invalid: new Set(), tried: new Set(), pinned: "b" });
+    expect(result.provider?.id).toBe("b");
+  });
+
+  it("returns the earliest until when every provider is blocked, null when none ever free up", () => {
+    const now = 1000;
+    const providers = [provider({ id: "a" }), provider({ id: "b" })];
+    const usage: Usage = {
+      a: { cooldownUntil: now + 5000, failStreak: 1, day: "", dayCount: 0, month: "", monthCount: 0, recent: [], fallbacksDay: "", fallbacks: 0 },
+      b: { cooldownUntil: now + 2000, failStreak: 1, day: "", dayCount: 0, month: "", monthCount: 0, recent: [], fallbacksDay: "", fallbacks: 0 },
+    };
+    expect(pick(providers, usage, now, { invalid: new Set(), tried: new Set() })).toEqual({ provider: null, until: now + 2000 });
+
+    const noKeys = [provider({ id: "a", has_key: false }), provider({ id: "b", enabled: false })];
+    expect(pick(noKeys, {}, now, { invalid: new Set(), tried: new Set() })).toEqual({ provider: null, until: null });
+  });
+});
+
+describe("stateOf cooldown", () => {
+  it("cools down 60s by default, doubling on repeat failures, capped at 600s", () => {
+    let usage: Usage = {};
+    const now = 0;
+    usage = recordResult(usage, "a", 500, null, now);
+    expect(usage.a.cooldownUntil).toBe(60_000);
+    usage = recordResult(usage, "a", 500, null, usage.a.cooldownUntil);
+    expect(usage.a.cooldownUntil - 60_000).toBe(120_000);
+    // failStreak 5 -> 60*2^5=1920s, capped at 600s
+    for (let i = 0; i < 4; i++) usage = recordResult(usage, "a", 500, null, usage.a.cooldownUntil);
+    const before = usage.a.cooldownUntil;
+    usage = recordResult(usage, "a", 500, null, before);
+    expect(usage.a.cooldownUntil - before).toBe(600_000);
+  });
+
+  it("uses Retry-After seconds when given", () => {
+    const usage = recordResult({}, "a", 429, 30, 0);
+    expect(usage.a.cooldownUntil).toBe(30_000);
+  });
+
+  it("blocks pick until cooldownUntil, then frees it", () => {
+    const providers = [provider({ id: "a" })];
+    const usage = recordResult({}, "a", 500, 10, 0);
+    expect(stateOf(providers[0], usage, 5000, new Set())).toEqual({ ok: false, blocked: "cooldown", until: 10_000 });
+    expect(stateOf(providers[0], usage, 10_000, new Set())).toEqual({ ok: true });
+  });
+});
+
+describe("rpm window", () => {
+  it("blocks once rpm sends happened in the last 60s", () => {
+    const p = provider({ id: "a", rpm: 2 });
+    let usage: Usage = {};
+    usage = recordSend(usage, "a", 0);
+    usage = recordSend(usage, "a", 1000);
+    expect(stateOf(p, usage, 2000, new Set())).toMatchObject({ ok: false, blocked: "rpm" });
+    expect(stateOf(p, usage, 61_000, new Set())).toEqual({ ok: true });
+  });
+});
+
+describe("daily and monthly limits", () => {
+  it("blocks at the daily limit and rolls over on a new day", () => {
+    const p = provider({ id: "a", daily: 1 });
+    const day1 = new Date(2026, 0, 1, 10).getTime();
+    let usage: Usage = recordSend({}, "a", day1);
+    expect(stateOf(p, usage, day1 + 1000, new Set())).toMatchObject({ ok: false, blocked: "daily" });
+    const day2 = new Date(2026, 0, 2, 10).getTime();
+    expect(stateOf(p, usage, day2, new Set())).toEqual({ ok: true }); // stale day key counts as 0
+    usage = recordSend(usage, "a", day2);
+    expect(usage.a.dayCount).toBe(1);
+  });
+
+  it("enforces a monthly cap like Cohere's 1000/month", () => {
+    const p = provider({ id: "cohere", monthly: 1000 });
+    const usage: Usage = {
+      cohere: { cooldownUntil: 0, failStreak: 0, day: "", dayCount: 0, month: monthKey(0), monthCount: 1000, recent: [], fallbacksDay: "", fallbacks: 0 },
+    };
+    expect(stateOf(p, usage, 0, new Set())).toMatchObject({ ok: false, blocked: "monthly" });
+  });
+
+  it("Cloudflare's day key uses UTC, other providers use local time", () => {
+    const utcMidnight = Date.UTC(2026, 0, 1, 0, 30); // 00:30 UTC
+    expect(dayKey("cloudflare", utcMidnight)).toBe("2026-01-01");
+    const local = new Date(2026, 0, 1, 0, 30).getTime();
+    expect(dayKey("groq", local)).toBe("2026-01-01");
+  });
+});
+
+describe("classify", () => {
+  it.each([
+    [200, "ok"],
+    [204, "ok"],
+    [499, "cancelled"],
+    [401, "fallback_invalid"],
+    [402, "fallback_invalid"],
+    [403, "fallback_invalid"],
+    [429, "fallback_cooldown"],
+    [404, "fallback_cooldown"],
+    [0, "fallback_cooldown"],
+    [500, "fallback_cooldown"],
+    [503, "fallback_cooldown"],
+    [400, "fallback_skip"],
+    [422, "fallback_skip"],
+  ])("classifies %i as %s", (status, outcome) => {
+    expect(classify(status)).toBe(outcome);
+  });
+});
+
+describe("recordFallback", () => {
+  it("counts fallbacks per day on the failing provider", () => {
+    const day1 = new Date(2026, 0, 1, 10).getTime();
+    let usage: Usage = recordFallback({}, "a", day1);
+    usage = recordFallback(usage, "a", day1 + 1000);
+    expect(usage.a.fallbacks).toBe(2);
+    const day2 = new Date(2026, 0, 2, 10).getTime();
+    usage = recordFallback(usage, "a", day2);
+    expect(usage.a.fallbacks).toBe(1);
+  });
+});
+
+describe("pinned + tried", () => {
+  it("does not return a pinned provider that was already tried", () => {
+    const p = { id: "groq", name: "Groq", base_url: "", enabled: true, has_key: true, key_hint: null, model: "m", account_id: null, needs_account_id: false, rpm: null, daily: null, monthly: null, context_tokens: 1, native_tools: true, note: "" };
+    const r = pick([p], {}, Date.now(), { invalid: new Set(), tried: new Set(["groq"]), pinned: "groq" });
+    expect(r.provider).toBeNull();
+  });
+});

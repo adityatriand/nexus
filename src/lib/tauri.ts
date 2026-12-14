@@ -82,3 +82,54 @@ export function llmChat(
 export function llmCancel(requestId: string): Promise<void> {
   return invoke("llm_cancel", { requestId });
 }
+
+export type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  provider?: string;
+  model?: string;
+  error?: string;
+  switches?: { from: string; reason: string }[];
+  ttft_ms?: number;
+  created_at: number;
+};
+
+export type Session = {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  pinned_provider: string | null;
+  messages: ChatMessage[];
+};
+
+export type SessionSummary = { id: string; title: string; updated_at: number };
+
+export function usageLoad(): Promise<Record<string, unknown>> {
+  return invoke("usage_load", {});
+}
+
+export function usageSave(usage: Record<string, unknown>): Promise<void> {
+  return invoke("usage_save", { usage });
+}
+
+export function routerLog(entry: Record<string, unknown>): Promise<void> {
+  return invoke("router_log", { entry });
+}
+
+export function sessionsList(): Promise<SessionSummary[]> {
+  return invoke("sessions_list", {});
+}
+
+export function sessionLoad(id: string): Promise<Session> {
+  return invoke("session_load", { id });
+}
+
+export function sessionSave(session: Session): Promise<void> {
+  return invoke("session_save", { session });
+}
+
+export function sessionDelete(id: string): Promise<void> {
+  return invoke("session_delete", { id });
+}

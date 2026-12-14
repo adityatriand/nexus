@@ -152,8 +152,8 @@ pub fn load(path: &Path) -> Result<Config, String> {
     Ok(config)
 }
 
-pub fn save(path: &Path, config: &Config) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+/// Writes `bytes` to `path` via a 0600 tmp file + rename so the file is never readable mid-write.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp_path = PathBuf::from(format!("{}.tmp", path.display()));
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -162,11 +162,16 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
         .mode(0o600)
         .open(&tmp_path)
         .map_err(|e| e.to_string())?;
-    file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
     drop(file);
     fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    write_private(path, json.as_bytes())
 }
 
 #[derive(Serialize)]

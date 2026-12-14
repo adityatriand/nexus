@@ -1,5 +1,6 @@
 mod config;
 mod llm;
+mod store;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,6 +9,7 @@ use tauri::Manager;
 
 struct AppState {
     path: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
     config: Mutex<config::Config>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
@@ -134,6 +136,41 @@ fn llm_cancel(request_id: String, state: tauri::State<'_, AppState>) {
     }
 }
 
+#[tauri::command]
+fn usage_load(state: tauri::State<'_, AppState>) -> serde_json::Value {
+    store::usage_load(&state.data_dir)
+}
+
+#[tauri::command]
+fn usage_save(usage: serde_json::Value, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    store::usage_save(&state.data_dir, &usage)
+}
+
+#[tauri::command]
+fn router_log(entry: serde_json::Value, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    store::router_log_append(&state.data_dir, &entry)
+}
+
+#[tauri::command]
+fn sessions_list(state: tauri::State<'_, AppState>) -> Vec<store::SessionMeta> {
+    store::sessions_list(&state.data_dir)
+}
+
+#[tauri::command]
+fn session_load(id: String, state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    store::session_load(&state.data_dir, &id)
+}
+
+#[tauri::command]
+fn session_save(session: serde_json::Value, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    store::session_save(&state.data_dir, &session)
+}
+
+#[tauri::command]
+fn session_delete(id: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    store::session_delete(&state.data_dir, &id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -141,8 +178,15 @@ pub fn run() {
         .setup(|app| {
             let path = config::config_path(app.handle())?;
             let cfg = config::load(&path)?;
+            let data_dir = store::data_dir(app.handle())?;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            store::prune_router_log(&data_dir, now_ms)?;
             app.manage(AppState {
                 path,
+                data_dir,
                 config: Mutex::new(cfg),
                 cancels: Mutex::new(HashMap::new()),
             });
@@ -157,6 +201,13 @@ pub fn run() {
             llm_test,
             llm_chat,
             llm_cancel,
+            usage_load,
+            usage_save,
+            router_log,
+            sessions_list,
+            session_load,
+            session_save,
+            session_delete,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
