@@ -39,6 +39,7 @@ pub struct Config {
     pub permissions: Permissions,
 }
 
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Permissions {
     // exact strings only: `npm run lint && rm -rf ~` must never match `npm run lint`
@@ -256,6 +257,7 @@ pub struct ProviderPatch {
     pub rpm: Option<Option<u32>>,
     pub daily: Option<Option<u32>>,
     pub monthly: Option<Option<u32>>,
+    pub native_tools: Option<bool>,
 }
 
 pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Result<(), String> {
@@ -269,6 +271,9 @@ pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Resul
     }
     if let Some(enabled) = patch.enabled {
         provider.enabled = enabled;
+    }
+    if let Some(native_tools) = patch.native_tools {
+        provider.native_tools = native_tools;
     }
     if let Some(model) = patch.model {
         provider.model = model;
@@ -395,7 +400,7 @@ mod tests {
                 version: 1,
                 providers,
                 permissions: Permissions::default(),
-            },
+                    },
         )
         .unwrap();
         let loaded = load(&path).unwrap();

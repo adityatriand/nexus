@@ -104,15 +104,22 @@ fn build_repo_map(root: &Path) -> String {
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         entries.push((rel.to_string_lossy().to_string(), is_dir));
     }
-    entries.sort();
+    // Shallow entries first so a capped map still shows the whole top-level layout
+    entries.sort_by(|a, b| (a.0.matches('/').count(), &a.0).cmp(&(b.0.matches('/').count(), &b.0)));
     let total = entries.len();
-    let mut lines: Vec<String> = entries
-        .into_iter()
-        .take(150)
-        .map(|(p, is_dir)| if is_dir { format!("{}/", p) } else { p })
-        .collect();
-    if total > 150 {
-        lines.push(format!("… ({} more)", total - 150));
+    let mut lines: Vec<String> = Vec::new();
+    let mut chars = 0;
+    // ~600 tokens keeps the map affordable on small free-model contexts
+    for (p, is_dir) in entries {
+        let line = if is_dir { format!("{}/", p) } else { p };
+        if lines.len() >= 150 || chars + line.len() + 1 > 2400 {
+            break;
+        }
+        chars += line.len() + 1;
+        lines.push(line);
+    }
+    if total > lines.len() {
+        lines.push(format!("… ({} more)", total - lines.len()));
     }
     lines.join("\n")
 }

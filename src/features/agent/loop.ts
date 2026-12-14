@@ -2,14 +2,17 @@
 import { diffLines } from "diff";
 import type { Dispatch } from "react";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
+import { compact } from "@/features/agent/compact";
+import { protocolPrompt, toTextHistory } from "@/features/agent/textProtocol";
 import { capResult, execRead, permissionOf, TOOLS } from "@/features/agent/tools";
-import { sendWithFallback, type SendMessage, type ToolCall } from "@/features/chat/send";
+import { sendWithFallback, SYSTEM_PROMPT, toWireMessages, type SendMessage, type ToolCall } from "@/features/chat/send";
 import type { Action } from "@/features/chat/store";
 import type { Usage } from "@/features/router/router";
-import type { ChatMessage, ProjectInfo, ProviderView, ToolCard } from "@/lib/tauri";
+import type { ChatBody, ChatMessage, ProjectInfo, ProviderView, ToolCard } from "@/lib/tauri";
 import { cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet } from "@/lib/tauri";
 
 export const STEP_LIMIT = 25;
+const MAX_TOKENS = 2048;
 
 export type LoopResult =
   | { status: "done" }
@@ -23,7 +26,7 @@ export function noProviderMessage(until: number | null): string {
   return `No provider available until ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-const AGENT_RULES = `You are Nexus, an autonomous coding agent working in a local project.
+export const AGENT_RULES = `You are Nexus, an autonomous coding agent working in a local project.
 Use tools to inspect the project before making changes; don't invent paths or behavior you haven't read.
 edit_file needs an exact, unique old_text, copied from a prior read_file result WITHOUT the line-number prefix.
 Prefer small, targeted edits over rewriting whole files.
@@ -85,8 +88,17 @@ export type RunAgentOpts = {
   isCancelled: () => boolean;
 };
 
+// text-mode providers signal an unparseable <tool> block this way; there is no real tool to run
+const PARSE_ERROR_TOOL = "__parse_error__";
+
 async function runTool(tc: ToolCall, opts: RunAgentOpts): Promise<string> {
   const msgId = crypto.randomUUID();
+  if (tc.name === PARSE_ERROR_TOOL) {
+    const text = `tool call could not be parsed: ${tc.args}`;
+    appendToolMessage(opts.dispatch, msgId, tc.id, text);
+    return text;
+  }
+
   let args: Record<string, unknown> = {};
   try {
     args = tc.args.trim() ? JSON.parse(tc.args) : {};
@@ -223,9 +235,27 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
 export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
   const tools = opts.project ? TOOLS : undefined;
-  const systemMessages: SendMessage[] = opts.project ? [{ role: "system", content: buildSystemPrompt(opts.project) }] : [];
-  const apiMessages: SendMessage[] = [...systemMessages, ...toSendMessages(opts.history)];
+  const baseSystem = opts.project ? buildSystemPrompt(opts.project) : SYSTEM_PROMPT;
+  const apiMessages: SendMessage[] = toSendMessages(opts.history);
   let usage = opts.usage;
+  // per-run bookkeeping for the "broken tool call twice" fallback (F-2/AC-8)
+  const brokenCount = new Map<string, number>();
+  const excluded = new Set<string>();
+
+  const buildBody = (provider: ProviderView): ChatBody => {
+    const budget = Math.floor(provider.context_tokens * 0.7) - MAX_TOKENS;
+    if (provider.native_tools) {
+      const full: SendMessage[] = [{ role: "system", content: baseSystem }, ...apiMessages];
+      return {
+        messages: toWireMessages(compact(full, budget, tools)),
+        max_tokens: MAX_TOKENS,
+        ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+      };
+    }
+    const system = tools && tools.length > 0 ? `${baseSystem}\n\n${protocolPrompt(tools)}` : baseSystem;
+    const full: SendMessage[] = [{ role: "system", content: system }, ...toTextHistory(apiMessages)];
+    return { messages: toWireMessages(compact(full, budget)), max_tokens: MAX_TOKENS };
+  };
 
   for (let step = 0; step < STEP_LIMIT; step++) {
     if (opts.isCancelled()) return { status: "cancelled" };
@@ -245,8 +275,8 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
       usage,
       invalid: opts.invalid,
       pinned: opts.pinned,
-      messages: apiMessages,
-      tools,
+      exclude: excluded,
+      buildBody,
       onText: (delta) => {
         content += delta;
         dispatch({ type: "appendText", id: assistantId, delta });
@@ -293,6 +323,19 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
       if (opts.isCancelled()) return { status: "cancelled" };
       const resultText = await runTool(tc, opts);
       apiMessages.push({ role: "tool", content: resultText, tool_call_id: tc.id });
+
+      const brokenJson = tc.name === PARSE_ERROR_TOOL || resultText.startsWith("invalid JSON arguments:");
+      if (brokenJson && !excluded.has(result.provider)) {
+        const count = (brokenCount.get(result.provider) ?? 0) + 1;
+        brokenCount.set(result.provider, count);
+        if (count >= 2) {
+          excluded.add(result.provider);
+          const name = opts.providers.find((p) => p.id === result.provider)?.name ?? result.provider;
+          const sw = { from: name, reason: "broken tool call twice" };
+          dispatch({ type: "addSwitch", id: assistantId, sw });
+          opts.onSwitch(sw);
+        }
+      }
     }
     await opts.onPersist();
   }

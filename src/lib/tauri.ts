@@ -28,6 +28,7 @@ export type ProviderPatch = {
   rpm?: number | null;
   daily?: number | null;
   monthly?: number | null;
+  native_tools?: boolean;
 };
 
 export type ImportResult = { imported: string[]; ignored: string[] };

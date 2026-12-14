@@ -117,6 +117,19 @@ export function ProviderCard({ provider, isFirst, isLast, onMoveUp, onMoveDown, 
         Enabled
       </label>
 
+      <div className="flex flex-col gap-1">
+        <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={provider.native_tools}
+            onChange={(e) => void onPatch({ native_tools: e.target.checked })}
+            className="size-4"
+          />
+          Native tool calls
+        </label>
+        <p className="text-sm text-muted-foreground">Off = Nexus uses a text format for this model</p>
+      </div>
+
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <label htmlFor={`${provider.id}-key`} className="text-sm text-muted-foreground">

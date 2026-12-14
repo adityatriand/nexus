@@ -1,11 +1,12 @@
-// The fallback loop: picks a provider, streams a chat, and walks the chain on failure.
+// The fallback loop: picks a provider, builds that provider's body, streams a chat, and walks the chain on failure.
+import { parseToolBlock } from "@/features/agent/textProtocol";
 import { accumulate, EMPTY_STATE, finish } from "@/features/agent/toolCalls";
 import { deltaText } from "@/features/providers/deltaText";
 import { classify, pick, recordFallback, recordResult, recordSend, type Usage } from "@/features/router/router";
-import type { ProviderView } from "@/lib/tauri";
+import type { ChatBody, ChatBodyMessage, ProviderView } from "@/lib/tauri";
 import { llmChat, routerLog, usageSave } from "@/lib/tauri";
 
-const SYSTEM_PROMPT = "You are Nexus, a concise coding assistant. Use fenced code blocks with a language.";
+export const SYSTEM_PROMPT = "You are Nexus, a concise coding assistant. Use fenced code blocks with a language.";
 
 export type SendMessage = {
   role: "system" | "user" | "assistant" | "tool";
@@ -21,26 +22,9 @@ export type SendResult =
   | { ok: false; cancelled: true }
   | { ok: false; cancelled: false; until: number | null };
 
-export async function sendWithFallback(opts: {
-  requestId: string;
-  providers: ProviderView[];
-  usage: Usage;
-  invalid: Set<string>;
-  pinned: string | null;
-  messages: SendMessage[];
-  tools?: unknown[];
-  onText: (delta: string) => void;
-  onSwitch: (sw: { from: string; reason: string }) => void;
-  onUsage: (usage: Usage) => void;
-  isCancelled: () => boolean;
-}): Promise<SendResult> {
-  const { requestId, providers, invalid, pinned, onText, onSwitch, onUsage } = opts;
-  let usage = opts.usage;
-  const tried = new Set<string>();
-  // callers that build their own system message (e.g. the agent loop) skip this default
-  const hasSystem = opts.messages.length > 0 && opts.messages[0].role === "system";
-  const withSystem = hasSystem ? opts.messages : [{ role: "system" as const, content: SYSTEM_PROMPT }, ...opts.messages];
-  const messages = withSystem.map((m) => ({
+// Wire-format a stored (native-shape) message list for llm_chat, regardless of which mode built it.
+export function toWireMessages(messages: SendMessage[]): ChatBodyMessage[] {
+  return messages.map((m) => ({
     role: m.role,
     content: m.content,
     ...("tool_calls" in m && m.tool_calls
@@ -48,11 +32,24 @@ export async function sendWithFallback(opts: {
       : {}),
     ...("tool_call_id" in m && m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
   }));
-  const body = {
-    messages,
-    max_tokens: 2048,
-    ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools, tool_choice: "auto" } : {}),
-  };
+}
+
+export async function sendWithFallback(opts: {
+  requestId: string;
+  providers: ProviderView[];
+  usage: Usage;
+  invalid: Set<string>;
+  pinned: string | null;
+  exclude?: Set<string>;
+  buildBody: (provider: ProviderView) => ChatBody;
+  onText: (delta: string) => void;
+  onSwitch: (sw: { from: string; reason: string }) => void;
+  onUsage: (usage: Usage) => void;
+  isCancelled: () => boolean;
+}): Promise<SendResult> {
+  const { requestId, providers, invalid, pinned, buildBody, onText, onSwitch, onUsage } = opts;
+  let usage = opts.usage;
+  const tried = new Set<string>(opts.exclude ?? []);
 
   const saveUsage = async (next: Usage) => {
     usage = next;
@@ -74,14 +71,20 @@ export async function sendWithFallback(opts: {
 
     await saveUsage(recordSend(usage, provider.id, now));
 
+    const body = buildBody(provider);
     const start = performance.now();
     let firstTokenAt: number | null = null;
+    let content = "";
     let toolCallState = EMPTY_STATE;
     const res = await llmChat(requestId, provider.id, body, (event) => {
       if (event.event !== "chunk") return;
       if (firstTokenAt === null) firstTokenAt = performance.now();
       const text = deltaText(event.data.data);
-      if (text) onText(text);
+      if (text) {
+        content += text;
+        // text-mode content (the raw tool tag included) is only shown once parsed, as `before`
+        if (provider.native_tools) onText(text);
+      }
       toolCallState = accumulate(toolCallState, event.data.data);
     });
 
@@ -90,12 +93,24 @@ export async function sendWithFallback(opts: {
 
     if (outcome === "ok") {
       await saveUsage(recordResult(usage, provider.id, res.status, res.retry_after_s, nowAfter));
+      let toolCalls: ToolCall[];
+      if (provider.native_tools) {
+        toolCalls = finish(toolCallState);
+      } else {
+        const parsed = parseToolBlock(content);
+        onText(parsed.before);
+        toolCalls = parsed.call
+          ? [{ id: `text-${crypto.randomUUID().slice(0, 8)}` /* unique: repeated ids across turns break native providers after a fallback */, name: parsed.call.name, args: parsed.call.args }]
+          : parsed.error
+            ? [{ id: `text-${crypto.randomUUID().slice(0, 8)}`, name: "__parse_error__", args: parsed.error }]
+            : [];
+      }
       return {
         ok: true,
         provider: provider.id,
         model: provider.model,
         ttftMs: firstTokenAt !== null ? firstTokenAt - start : null,
-        toolCalls: finish(toolCallState),
+        toolCalls,
       };
     }
     if (outcome === "cancelled") return { ok: false, cancelled: true };
