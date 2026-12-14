@@ -150,7 +150,7 @@ export function Composer({
   };
 
   return (
-    <div className="mx-auto w-full max-w-[880px] p-3">
+    <div className="mx-auto w-full max-w-3xl px-4 py-3">
       {attachments.length > 0 && (
         <ul className="mb-2 flex flex-wrap gap-2">
           {attachments.map((a, i) => (

@@ -1,8 +1,12 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { PanelLeft, PanelRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
 import { noProviderMessage, runAgentLoop } from "@/features/agent/loop";
 import { Composer } from "@/features/chat/Composer";
+import { findPath } from "@/features/chat/findPath";
 import { MessageList } from "@/features/chat/MessageList";
 import { RouterPanel } from "@/features/chat/RouterPanel";
 import { Sidebar } from "@/features/chat/Sidebar";
@@ -57,6 +61,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   const sessionGrantsRef = useRef<{ editsAllowed: boolean }>({ editsAllowed: false });
   const [editsAllowedView, setEditsAllowedView] = useState(false);
   const [commandAllowlist, setCommandAllowlist] = useState<string[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [routerOpen, setRouterOpen] = useState(false);
   // pending tool approvals, resolved by the ApprovalCard's buttons
   const approvalsRef = useRef<Map<string, (decision: ApprovalDecision) => void>>(new Map());
 
@@ -179,6 +185,33 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       dispatch({ type: "append", message: userMsg });
       if (!session.title) dispatch({ type: "title", title: (display ?? content).slice(0, 60) });
 
+      // No project open: a pasted absolute path opens one, instead of letting the model guess at it
+      let activeProject = project;
+      if (!activeProject) {
+        const path = findPath(content);
+        if (path) {
+          try {
+            const info = await projectOpen(path);
+            activeProject = info;
+            setProject(info);
+            setProjectError("");
+            loadSkills();
+            const next = { ...session, project_root: info.root, messages: [...session.messages, userMsg] };
+            dispatch({ type: "open", session: next });
+            await sessionSave(next);
+            dispatch({
+              type: "append",
+              message: { id: crypto.randomUUID(), role: "assistant", content: `> Opened project ${info.name} (${info.root})`, created_at: Date.now() },
+            });
+          } catch (e) {
+            dispatch({
+              type: "append",
+              message: { id: crypto.randomUUID(), role: "assistant", content: `> Could not open ${path}: ${String(e)}`, created_at: Date.now() },
+            });
+          }
+        }
+      }
+
       cancelledRef.current = false;
       setSending(true);
 
@@ -188,7 +221,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         usage,
         invalid: invalidRef.current,
         pinned: session.pinned_provider,
-        project,
+        project: activeProject,
         history: [...session.messages, userMsg],
         skills: skills.skills,
         sessionGrants: sessionGrantsRef.current,
@@ -213,7 +246,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       setEditsAllowedView(sessionGrantsRef.current.editsAllowed);
       dispatch({ type: "sessions", sessions: await sessionsList() });
     },
-    [commandAllowlist, dispatch, persistSession, project, providers, requestApproval, skills.skills, state.current, usage],
+    [commandAllowlist, dispatch, loadSkills, persistSession, project, providers, requestApproval, skills.skills, state.current, usage],
   );
 
   const noneAvailable =
@@ -221,7 +254,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
 
   return (
     <div className="flex h-full w-full">
-      <aside className="w-full shrink-0 border-r border-border bg-card lg:w-60">
+      <aside className="hidden shrink-0 border-r border-border bg-card lg:block lg:w-60">
         <Sidebar
           sessions={state.sessions}
           currentId={state.current?.id ?? null}
@@ -234,8 +267,40 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         />
       </aside>
 
+      <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
+        <SheetContent side="left" className="w-72 p-0">
+          <SheetHeader className="sr-only">
+            <SheetTitle>Sessions</SheetTitle>
+          </SheetHeader>
+          <Sidebar
+            sessions={state.sessions}
+            currentId={state.current?.id ?? null}
+            project={project}
+            onNew={() => {
+              handleNew();
+              setSidebarOpen(false);
+            }}
+            onOpen={(id) => {
+              handleOpen(id);
+              setSidebarOpen(false);
+            }}
+            onDelete={handleDelete}
+            onOpenProject={handleOpenProject}
+            onOpenSettings={onOpenSettings}
+          />
+        </SheetContent>
+      </Sheet>
+
       <div className="flex min-w-0 flex-1 flex-col">
-        <div data-tauri-drag-region className="h-[28px] shrink-0" />
+        <div data-tauri-drag-region className="flex h-9 shrink-0 items-center gap-1 px-1">
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Show sessions" className="lg:hidden" onClick={() => setSidebarOpen(true)}>
+            <PanelLeft />
+          </Button>
+          <div className="flex-1" />
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Show router" className="xl:hidden" onClick={() => setRouterOpen(true)}>
+            <PanelRight />
+          </Button>
+        </div>
         {state.current ? (
           <>
             <header className="flex flex-wrap items-center gap-3 border-b border-border px-6 py-3.5">
@@ -249,10 +314,20 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
             </header>
             {projectError && <p className="px-6 pt-2 text-sm text-destructive">{projectError}</p>}
             <div className="flex-1 overflow-y-auto">
-              <MessageList messages={state.current.messages} streamingId={streamingId} onToolDecision={handleToolDecision} />
+              <div className="mx-auto w-full max-w-3xl px-4">
+                <MessageList messages={state.current.messages} streamingId={streamingId} onToolDecision={handleToolDecision} />
+              </div>
             </div>
             {noneAvailable?.provider === null && !sending && (
               <p className="px-6 text-sm text-muted-foreground">{noProviderMessage(noneAvailable.until)}</p>
+            )}
+            {!project && (
+              <div className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 text-sm text-muted-foreground">
+                <span className="flex-1">No project open — Nexus can only chat. Open a project or paste a folder path so it can read your code.</span>
+                <Button type="button" variant="outline" size="sm" onClick={handleOpenProject}>
+                  Open project
+                </Button>
+              </div>
             )}
             <Composer
               disabled={sending || noneAvailable?.provider === null}
@@ -276,9 +351,18 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         )}
       </div>
 
-      <aside className="w-full shrink-0 border-l border-border bg-card lg:w-72">
+      <aside className="hidden shrink-0 border-l border-border bg-card xl:block xl:w-72">
         <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} />
       </aside>
+
+      <Sheet open={routerOpen} onOpenChange={setRouterOpen}>
+        <SheetContent side="right" className="w-72 p-0">
+          <SheetHeader className="sr-only">
+            <SheetTitle>Router</SheetTitle>
+          </SheetHeader>
+          <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} />
+        </SheetContent>
+      </Sheet>
     </div>
   );
 });

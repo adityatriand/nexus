@@ -6,7 +6,11 @@ import { classify, pick, recordFallback, recordResult, recordSend, type Usage } 
 import type { ChatBody, ChatBodyMessage, ProviderView } from "@/lib/tauri";
 import { llmChat, routerLog, usageSave } from "@/lib/tauri";
 
-export const SYSTEM_PROMPT = "You are Nexus, a concise coding assistant. Use fenced code blocks with a language.";
+export const SYSTEM_PROMPT =
+  "You are Nexus, a concise coding assistant. Use fenced code blocks with a language. " +
+  "No project folder is open, so you cannot see the user's files. If the user asks about a repository, folder or " +
+  "file, do not guess or describe a 'typical' project — tell them to open it with 'Open project' (or paste the " +
+  "folder path) so you can read it.";
 
 export type SendMessage = {
   role: "system" | "user" | "assistant" | "tool";

@@ -5,20 +5,39 @@ import { ToolCard } from "@/features/agent/ToolCard";
 import { CodeBlock } from "@/features/chat/CodeBlock";
 import type { ChatMessage } from "@/lib/tauri";
 
+// A hast element's class attribute comes back as a string[]; join it for the CodeBlock/language-* check.
+type HastNode = { type?: string; tagName?: string; value?: string; properties?: { className?: string[] }; children?: HastNode[] };
+
+function nodeText(node?: HastNode): string {
+  if (!node) return "";
+  if (node.type === "text") return node.value ?? "";
+  return (node.children ?? []).map(nodeText).join("");
+}
+
 const markdownComponents = {
   // a link would navigate the app window away and drop pending approvals; show the URL instead
   a({ href, children }: { href?: string; children?: React.ReactNode }) {
     return (
-      <a href={href} title={href} onClick={(e) => e.preventDefault()} className="underline">
+      <a href={href} title={href} onClick={(e) => e.preventDefault()} className="text-primary underline">
         {children}
       </a>
     );
   },
-  code({ className, children }: { className?: string; children?: React.ReactNode }) {
-    return /language-/.test(className ?? "") ? (
-      <CodeBlock className={className}>{children}</CodeBlock>
-    ) : (
-      <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm">{children}</code>
+  // every fenced block (language or not) is a <pre><code> pair; read the raw text straight from the
+  // AST so a block with no language never falls through to the striped inline style below.
+  pre({ node }: { node?: HastNode }) {
+    const codeNode = node?.children?.find((c) => c.tagName === "code");
+    const className = codeNode?.properties?.className?.join(" ");
+    return <CodeBlock className={className}>{nodeText(codeNode)}</CodeBlock>;
+  },
+  code({ children }: { children?: React.ReactNode }) {
+    return <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm">{children}</code>;
+  },
+  table({ children }: { children?: React.ReactNode }) {
+    return (
+      <div className="overflow-x-auto">
+        <table>{children}</table>
+      </div>
     );
   },
 };
@@ -51,7 +70,7 @@ function AssistantBubble({ message, streaming }: { message: ChatMessage; streami
       {message.switches?.map((sw, i) => (
         <span key={i} className="text-xs text-warning">{`${sw.from} busy (${sw.reason}) → next provider`}</span>
       ))}
-      <div className="text-sm leading-relaxed">
+      <div className="markdown text-sm leading-relaxed">
         <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
           {message.content}
         </Markdown>
@@ -77,7 +96,7 @@ export function MessageList({ messages, streamingId, onToolDecision }: Props) {
             <div key={m.id} className="flex justify-end">
               <div className="max-w-[75ch] rounded-xl rounded-br-sm bg-[#1F2A44] px-4 py-3 text-sm text-foreground">
                 {m.display ? (
-                  <details>
+                  <details className="markdown">
                     <summary className="cursor-pointer">
                       <UserContent display={m.display} />
                     </summary>
