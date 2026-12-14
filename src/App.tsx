@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Splash } from "@/components/Splash";
-import { Button } from "@/components/ui/button";
+import { ProvidersPage } from "@/features/providers/ProvidersPage";
 
 export default function App() {
   const [splash, setSplash] = useState(true);
@@ -8,12 +8,38 @@ export default function App() {
 
   return (
     <>
-      <main className="flex min-h-screen flex-col items-center justify-center gap-4 p-4 text-center">
-        <img src="/nexus-mark.svg" alt="" width={72} height={72} />
-        <h1 className="font-display text-3xl font-semibold tracking-wide">nexus</h1>
-        <p className="max-w-md text-muted-foreground">Coding agent on free LLM APIs. Providers, router and agent arrive in the next phases.</p>
-        <Button disabled>Open project</Button>
-      </main>
+      <div className="flex h-screen overflow-hidden">
+        <aside className="flex w-56 shrink-0 flex-col border-r border-border bg-card">
+          {/* top strip is the macOS overlay title bar area: keep content clear of the traffic lights */}
+          <div data-tauri-drag-region className="flex items-center gap-2 px-4 pt-[28px] pb-3">
+            <img src="/nexus-mark.svg" alt="" width={24} height={24} />
+            <span className="font-display text-lg font-semibold tracking-wide">nexus</span>
+          </div>
+          <nav aria-label="Primary" className="flex flex-col gap-1 px-2">
+            <button
+              type="button"
+              disabled
+              title="Phase 2"
+              className="flex h-10 items-center rounded-md px-3 text-left text-sm text-muted-foreground disabled:opacity-50"
+            >
+              Workspace
+            </button>
+            <button
+              type="button"
+              aria-current="page"
+              className="flex h-10 items-center rounded-md bg-accent px-3 text-left text-sm font-medium text-accent-foreground"
+            >
+              Providers
+            </button>
+          </nav>
+        </aside>
+        <div className="flex flex-1 flex-col overflow-hidden">
+          <div data-tauri-drag-region className="h-[28px] shrink-0" />
+          <main className="flex-1 overflow-y-auto">
+            <ProvidersPage />
+          </main>
+        </div>
+      </div>
       {splash && <Splash onDone={hideSplash} />}
     </>
   );

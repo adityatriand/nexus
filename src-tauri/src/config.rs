@@ -1,0 +1,484 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use tauri::Manager;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub base_url: String, // may contain "{account_id}"
+    #[serde(default)]
+    pub api_key: String,
+    pub enabled: bool,
+    pub model: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub rpm: Option<u32>,
+    #[serde(default)]
+    pub daily: Option<u32>,
+    #[serde(default)]
+    pub monthly: Option<u32>,
+    pub context_tokens: u32,
+    pub native_tools: bool,
+    #[serde(default)]
+    pub extra_models: Vec<String>, // free models a provider's /models doesn't list
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Config {
+    pub version: u32,
+    pub providers: Vec<ProviderConfig>, // vec order = fallback chain order
+}
+
+pub fn default_providers() -> Vec<ProviderConfig> {
+    vec![
+        ProviderConfig {
+            id: "groq".to_string(),
+            name: "Groq".to_string(),
+            base_url: "https://api.groq.com/openai/v1".to_string(),
+            api_key: String::new(),
+            enabled: true,
+            model: "openai/gpt-oss-120b".to_string(),
+            account_id: None,
+            rpm: Some(10),
+            daily: Some(100),
+            monthly: None,
+            context_tokens: 131072,
+            native_tools: true,
+            extra_models: vec![],
+            note: "Free · per-model limits".to_string(),
+        },
+        ProviderConfig {
+            id: "cloudflare".to_string(),
+            name: "Cloudflare".to_string(),
+            base_url: "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+                .to_string(),
+            api_key: String::new(),
+            enabled: true,
+            model: "@cf/openai/gpt-oss-120b".to_string(),
+            account_id: None,
+            rpm: None,
+            daily: None,
+            monthly: None,
+            context_tokens: 128000,
+            native_tools: true,
+            extra_models: vec![],
+            note: "Free · 10k neurons/day · needs account ID".to_string(),
+        },
+        ProviderConfig {
+            id: "gemini".to_string(),
+            name: "Gemini".to_string(),
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
+            api_key: String::new(),
+            enabled: true,
+            model: "gemini-3.5-flash".to_string(),
+            account_id: None,
+            rpm: Some(5),
+            daily: Some(20),
+            monthly: None,
+            context_tokens: 1000000,
+            native_tools: true,
+            extra_models: vec![],
+            note: "AI Studio free tier".to_string(),
+        },
+        ProviderConfig {
+            id: "zai".to_string(),
+            name: "Z.ai".to_string(),
+            base_url: "https://api.z.ai/api/paas/v4".to_string(),
+            api_key: String::new(),
+            enabled: true,
+            model: "glm-4.7-flash".to_string(),
+            account_id: None,
+            rpm: None,
+            daily: None,
+            monthly: None,
+            context_tokens: 128000,
+            native_tools: true,
+            extra_models: vec!["glm-4.7-flash".to_string(), "glm-4.5-flash".to_string()],
+            note: "Only *-flash models are free".to_string(),
+        },
+        ProviderConfig {
+            id: "cohere".to_string(),
+            name: "Cohere".to_string(),
+            base_url: "https://api.cohere.ai/compatibility/v1".to_string(),
+            api_key: String::new(),
+            enabled: true,
+            model: "command-a-03-2025".to_string(),
+            account_id: None,
+            rpm: Some(20),
+            daily: None,
+            monthly: Some(1000),
+            context_tokens: 128000,
+            native_tools: true,
+            extra_models: vec![],
+            note: "Trial key · 1,000 calls/month".to_string(),
+        },
+    ]
+}
+
+pub fn default_config() -> Config {
+    Config {
+        version: 1,
+        providers: default_providers(),
+    }
+}
+
+/// Resolves + creates the app config dir; `config.json` lives there.
+pub fn config_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("config.json"))
+}
+
+pub fn load(path: &Path) -> Result<Config, String> {
+    if !path.exists() {
+        return Ok(default_config());
+    }
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut config: Config = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let existing_ids: HashSet<String> = config.providers.iter().map(|p| p.id.clone()).collect();
+    for def in default_providers() {
+        if !existing_ids.contains(&def.id) {
+            config.providers.push(def);
+        }
+    }
+    Ok(config)
+}
+
+pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    let tmp_path = PathBuf::from(format!("{}.tmp", path.display()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp_path)
+        .map_err(|e| e.to_string())?;
+    file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct ProviderView {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub enabled: bool,
+    pub has_key: bool,
+    pub key_hint: Option<String>,
+    pub model: String,
+    pub account_id: Option<String>,
+    pub needs_account_id: bool,
+    pub rpm: Option<u32>,
+    pub daily: Option<u32>,
+    pub monthly: Option<u32>,
+    pub context_tokens: u32,
+    pub native_tools: bool,
+    pub note: String,
+}
+
+#[derive(Serialize)]
+pub struct ConfigView {
+    pub providers: Vec<ProviderView>,
+}
+
+fn key_hint(key: &str) -> Option<String> {
+    if key.is_empty() {
+        None
+    } else if key.len() > 12 {
+        Some(format!("{}…{}", &key[..4], &key[key.len() - 4..]))
+    } else {
+        Some("••••".to_string())
+    }
+}
+
+impl From<&ProviderConfig> for ProviderView {
+    fn from(p: &ProviderConfig) -> Self {
+        ProviderView {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            base_url: p.base_url.clone(),
+            enabled: p.enabled,
+            has_key: !p.api_key.is_empty(),
+            key_hint: key_hint(&p.api_key),
+            model: p.model.clone(),
+            account_id: p.account_id.clone(),
+            needs_account_id: p.base_url.contains("{account_id}"),
+            rpm: p.rpm,
+            daily: p.daily,
+            monthly: p.monthly,
+            context_tokens: p.context_tokens,
+            native_tools: p.native_tools,
+            note: p.note.clone(),
+        }
+    }
+}
+
+impl Config {
+    pub fn to_view(&self) -> ConfigView {
+        ConfigView {
+            providers: self.providers.iter().map(ProviderView::from).collect(),
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProviderPatch {
+    pub api_key: Option<String>,
+    pub enabled: Option<bool>,
+    pub model: Option<String>,
+    pub account_id: Option<String>,
+    pub rpm: Option<Option<u32>>,
+    pub daily: Option<Option<u32>>,
+    pub monthly: Option<Option<u32>>,
+}
+
+pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Result<(), String> {
+    let provider = config
+        .providers
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "unknown provider".to_string())?;
+    if let Some(key) = patch.api_key {
+        provider.api_key = key.trim().to_string();
+    }
+    if let Some(enabled) = patch.enabled {
+        provider.enabled = enabled;
+    }
+    if let Some(model) = patch.model {
+        provider.model = model;
+    }
+    if let Some(account_id) = patch.account_id {
+        let trimmed = account_id.trim();
+        provider.account_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(rpm) = patch.rpm {
+        provider.rpm = rpm;
+    }
+    if let Some(daily) = patch.daily {
+        provider.daily = daily;
+    }
+    if let Some(monthly) = patch.monthly {
+        provider.monthly = monthly;
+    }
+    Ok(())
+}
+
+/// ids not listed in `ids` keep their relative order, appended at the end.
+pub fn set_order(config: &mut Config, ids: &[String]) {
+    let mut remaining = std::mem::take(&mut config.providers);
+    let mut ordered = Vec::with_capacity(remaining.len());
+    for id in ids {
+        if let Some(pos) = remaining.iter().position(|p| &p.id == id) {
+            ordered.push(remaining.remove(pos));
+        }
+    }
+    ordered.extend(remaining);
+    config.providers = ordered;
+}
+
+#[derive(Serialize)]
+pub struct ImportResult {
+    pub imported: Vec<String>,
+    pub ignored: Vec<String>,
+}
+
+/// Lines `KEY=VALUE` (blank/# skipped, "export " and quotes stripped) mapped to known provider fields.
+pub fn parse_env(text: &str) -> (Vec<(String, String, String)>, Vec<String>) {
+    let mut applied = Vec::new();
+    let mut ignored = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let mut value = value.trim();
+        if value.len() >= 2 {
+            let bytes = value.as_bytes();
+            let first = bytes[0];
+            let last = bytes[value.len() - 1];
+            if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+                value = &value[1..value.len() - 1];
+            }
+        }
+        if value.is_empty() {
+            continue;
+        }
+        match name {
+            "GEMINI_API_KEY" => applied.push(("gemini".to_string(), "key".to_string(), value.to_string())),
+            "GROQ_API_KEY" => applied.push(("groq".to_string(), "key".to_string(), value.to_string())),
+            "Z_API_KEY" | "ZAI_API_KEY" => {
+                applied.push(("zai".to_string(), "key".to_string(), value.to_string()))
+            }
+            "CLOUDFLARE_API_KEY" | "CLOUDFLARE_API_TOKEN" => {
+                applied.push(("cloudflare".to_string(), "key".to_string(), value.to_string()))
+            }
+            "CLOUDFLARE_ACCOUNT_ID" => applied.push((
+                "cloudflare".to_string(),
+                "account_id".to_string(),
+                value.to_string(),
+            )),
+            "COHERE_API_KEY" => applied.push(("cohere".to_string(), "key".to_string(), value.to_string())),
+            other => ignored.push(other.to_string()),
+        }
+    }
+    (applied, ignored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_sets_mode_600() {
+        let dir = std::env::temp_dir().join(format!("nexus-test-save-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        save(&path, &default_config()).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_appends_missing_default_providers() {
+        let dir = std::env::temp_dir().join(format!("nexus-test-load-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut providers = default_providers();
+        providers.truncate(1);
+        save(&path, &Config { version: 1, providers }).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.providers.len(), 5);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_parse_error_does_not_overwrite() {
+        let dir = std::env::temp_dir().join(format!("nexus-test-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, "not json").unwrap();
+        assert!(load(&path).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn view_never_contains_raw_key() {
+        let mut config = default_config();
+        config.providers[0].api_key = "gsk_supersecretkey1234567890".to_string();
+        let view = config.to_view();
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(!json.contains("supersecretkey"));
+        assert!(json.contains("gsk_…7890"));
+    }
+
+    #[test]
+    fn key_hint_short_vs_long() {
+        assert_eq!(key_hint(""), None);
+        assert_eq!(key_hint("short"), Some("••••".to_string()));
+        assert_eq!(
+            key_hint("gsk_1234567890abcd"),
+            Some("gsk_…abcd".to_string())
+        );
+    }
+
+    #[test]
+    fn patch_unknown_provider_errors() {
+        let mut config = default_config();
+        let err = apply_patch(&mut config, "nope", ProviderPatch::default()).unwrap_err();
+        assert_eq!(err, "unknown provider");
+    }
+
+    #[test]
+    fn patch_clears_key_and_account_id() {
+        let mut config = default_config();
+        apply_patch(
+            &mut config,
+            "groq",
+            ProviderPatch {
+                api_key: Some("  abc  ".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(config.providers[0].api_key, "abc");
+        apply_patch(
+            &mut config,
+            "cloudflare",
+            ProviderPatch {
+                account_id: Some(" acc1 ".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(config.providers[1].account_id, Some("acc1".to_string()));
+        apply_patch(
+            &mut config,
+            "cloudflare",
+            ProviderPatch {
+                account_id: Some("".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(config.providers[1].account_id, None);
+    }
+
+    #[test]
+    fn set_order_keeps_unlisted_at_end() {
+        let mut config = default_config();
+        set_order(&mut config, &["cohere".to_string(), "groq".to_string()]);
+        let ids: Vec<&str> = config.providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["cohere", "groq", "cloudflare", "gemini", "zai"]);
+    }
+
+    #[test]
+    fn parse_env_maps_known_names_and_ignores_unknown() {
+        let (applied, ignored) = parse_env("GROQ_API_KEY=abc\nSAMBANOVE_API_KEY=xyz\n");
+        assert_eq!(
+            applied,
+            vec![("groq".to_string(), "key".to_string(), "abc".to_string())]
+        );
+        assert_eq!(ignored, vec!["SAMBANOVE_API_KEY".to_string()]);
+    }
+
+    #[test]
+    fn parse_env_handles_quotes_export_and_comments() {
+        let text = "# comment\nexport GEMINI_API_KEY=\"abc123\"\n\nZAI_API_KEY='zzz'\nCLOUDFLARE_ACCOUNT_ID=acc\n";
+        let (applied, ignored) = parse_env(text);
+        assert_eq!(
+            applied,
+            vec![
+                ("gemini".to_string(), "key".to_string(), "abc123".to_string()),
+                ("zai".to_string(), "key".to_string(), "zzz".to_string()),
+                (
+                    "cloudflare".to_string(),
+                    "account_id".to_string(),
+                    "acc".to_string()
+                ),
+            ]
+        );
+        assert!(ignored.is_empty());
+    }
+}

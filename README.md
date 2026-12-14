@@ -9,7 +9,7 @@
 Reads your repo, proposes edits and commands you allow or deny, and switches between free providers when one hits its rate limit.
 
 ![Version](https://img.shields.io/badge/version-0.1.0-5b8cff)
-![Status](https://img.shields.io/badge/status-phase%200%20of%206-f5a524)
+![Status](https://img.shields.io/badge/status-phase%201%20of%206-f5a524)
 ![Platform](https://img.shields.io/badge/platform-macOS%2013.3%2B-0e1116)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=white)
@@ -61,8 +61,9 @@ Any other OpenAI-compatible endpoint can be added as a custom provider. Limits c
 ### Providers & router
 | | |
 | :-- | :-- |
-| 🚧 **Keys** (P1) | Enter in Settings or import once from a `.env` file; masked in the UI |
-| 🚧 **Test** (P1) | One-click check per provider: connected / invalid key / rate-limited |
+| ✅ **Keys** | Enter in Settings or import once from a `.env` file; stored owner-only, masked in the UI, never sent to the webview |
+| ✅ **Test & models** | One-click check per provider (connected / invalid key / rate-limited), live model list, reorder the chain |
+| ✅ **Stream test** | Streams a reply from any provider with time to first token; Stop cancels mid-stream |
 | 🚧 **Fallback** (P2) | Ordered chain; falls back on 429, 5xx, timeout or broken tool call; cooldown from `Retry-After`, else 60 s doubling to 10 min |
 | 🚧 **Budgets** (P2) | Per-provider RPM, daily and monthly counters; a provider over its limit is skipped until reset |
 | 🚧 **Router panel** (P2) | Chain state, last fallback and why, today's requests and tokens |
@@ -102,6 +103,7 @@ pnpm tauri dev
 | `pnpm build` | Type-check + web build |
 | `pnpm test` | Unit tests (Vitest) |
 | `pnpm check` | `tsc` + Vitest + `cargo test` |
+| `NEXUS_ENV=~/.llm.env cargo test live_providers -- --ignored --nocapture` | (in `src-tauri/`) live check of every provider with a key: Test, models, streaming. Prints statuses only, never keys. `NEXUS_CF_ACCOUNT=<id>` adds the Cloudflare account ID |
 | `pnpm tauri build --bundles dmg` | Release DMG in `src-tauri/target/release/bundle/dmg/` |
 | `pnpm tauri icon <svg>` | Regenerate app icons |
 
@@ -111,7 +113,8 @@ pnpm tauri dev
 - **Tauri versions:** the npm packages are pinned with `~` (`@tauri-apps/api ~2.12`, `plugin-dialog ~2.8`) because `tauri build` refuses a minor mismatch with the Rust crates. Bump both sides together.
 - **Release profile:** `src-tauri/Cargo.toml` uses lumaread's profile (no `lto`, no `strip`). The generated profile produced broken proc-macro dylibs on this macOS ("mis-aligned LINKEDIT string pool").
 - **shadcn CLI:** after `pnpm dlx shadcn@latest add <name>`, check the import is `@/lib/utils`. Once it wrote `from "cn"` and installed an unrelated npm package.
-- **Groq user agent:** Groq is behind Cloudflare and answers `403 error code: 1010` to some default client user agents. The provider client (Phase 1) must send its own `User-Agent`.
+- **Groq user agent:** Groq is behind Cloudflare and answers `403 error code: 1010` to some default client user agents, so the client sends `User-Agent: Nexus/<version>`.
+- **Streaming:** SSE bytes are buffered and decoded per whole line, so multi-byte characters split across network chunks stay intact.
 
 </details>
 
@@ -143,6 +146,10 @@ The Rust side owns everything sensitive (keys, provider calls, file and shell ac
 
 ```
 src/main.tsx              desktop-only gate
+src/lib/tauri.ts          typed wrappers for every Rust command
+src/features/providers/   Providers page, provider card, stream test
+src-tauri/src/config.rs   config.json (0600), defaults, masking, .env import
+src-tauri/src/llm.rs      HTTP client, SSE streaming, models, test, cancel
 src/App.tsx               app shell (splash, then workspace)
 src/components/Splash.tsx animated launch screen
 src/components/ui/        shadcn/ui components
@@ -160,7 +167,7 @@ Full design: PRD, TRD and PLAN live in the monorepo at `others/docs/new-feature/
 | Phase | Scope | Status |
 | :-- | :-- | :-- |
 | 0 | Scaffold, brand theme, icons, splash, DMG | ✅ |
-| 1 | Config file, providers, `.env` import, streaming client | 🚧 |
+| 1 | Config file, providers, `.env` import, streaming client | ✅ |
 | 2 | Router with fallback + plain chat | 🚧 |
 | 3 | Agent tools, path sandbox, approvals | 🚧 |
 | 4 | Free-model tuning | 🚧 |
