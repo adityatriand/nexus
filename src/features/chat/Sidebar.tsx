@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Import, MoreHorizontal, Plus, Search, Settings as SettingsIcon } from "lucide-react";
+import { FolderOpen, Import, Lock, MoreHorizontal, Plus, Search, Settings as SettingsIcon } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -8,13 +9,16 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ContextFolders } from "@/features/chat/ContextFolders";
 import { sessionToMarkdown } from "@/features/chat/sessionToMarkdown";
 import { dayKey } from "@/features/router/router";
-import type { ContextFolder, ProjectInfo, SessionHit, SessionSummary } from "@/lib/tauri";
-import { exportMarkdown, sessionLoad, sessionsSearch } from "@/lib/tauri";
+import { PrivacyChoices } from "@/features/settings/PrivacyChoices";
+import type { ContextFolder, PrivacySettings, ProjectInfo, SessionHit, SessionSummary } from "@/lib/tauri";
+import { exportMarkdown, privacyProjectSet, sessionLoad, sessionsSearch } from "@/lib/tauri";
 
 type Props = {
   sessions: SessionSummary[];
   currentId: string | null;
   project: ProjectInfo | null;
+  privacy: PrivacySettings;
+  onPrivacyChange: (next: PrivacySettings) => void;
   onNew: () => void;
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
@@ -30,6 +34,8 @@ export function Sidebar({
   sessions,
   currentId,
   project,
+  privacy,
+  onPrivacyChange,
   onNew,
   onOpen,
   onDelete,
@@ -60,6 +66,10 @@ export function Sidebar({
     }, 250);
     return () => clearTimeout(timer);
   }, [query]);
+
+  const handleProjectPrivacy = async (guard: boolean | null) => {
+    onPrivacyChange(await privacyProjectSet(guard));
+  };
 
   const handleExport = async (id: string, title: string) => {
     const session = await sessionLoad(id);
@@ -129,21 +139,34 @@ export function Sidebar({
         <span className="font-display text-lg font-semibold tracking-wide">nexus</span>
       </div>
 
-      <button
-        type="button"
-        onClick={onOpenProject}
-        className="flex min-h-11 items-center gap-2 rounded-md border border-border bg-popover px-3 py-2 text-left"
-      >
-        <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
-        {project ? (
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate text-sm font-semibold">{project.name}</span>
-            <span className="truncate font-mono text-xs text-muted-foreground">{project.root}</span>
-          </span>
-        ) : (
-          <span className="text-sm font-semibold">Open project</span>
+      <div className="flex items-stretch gap-1 rounded-md border border-border bg-popover pr-1">
+        <button type="button" onClick={onOpenProject} className="flex min-h-11 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left">
+          <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
+          {project ? (
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate text-sm font-semibold">{project.name}</span>
+              <span className="truncate font-mono text-xs text-muted-foreground">{project.root}</span>
+            </span>
+          ) : (
+            <span className="text-sm font-semibold">Open project</span>
+          )}
+        </button>
+        {project && (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button type="button" aria-label={`Project privacy: ${privacy.effective ? "Private" : "Open"} — change`} className="flex shrink-0 items-center">
+                <Badge variant="outline" className={privacy.effective ? "text-success" : "text-muted-foreground"}>
+                  <Lock className="size-3" />
+                  {privacy.effective ? "Private" : "Open"}
+                </Badge>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-72 p-2">
+              <PrivacyChoices privacy={privacy} onSelect={handleProjectPrivacy} />
+            </PopoverContent>
+          </Popover>
         )}
-      </button>
+      </div>
 
       {project && <ContextFolders folders={project.context} onChange={onContextChange} />}
 

@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { Lock } from "lucide-react";
+import { ChevronDown, ChevronRight, Lock } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
+import { DoneCard } from "@/features/agent/DoneCard";
 import { ToolCard } from "@/features/agent/ToolCard";
+import { summarizeSteps } from "@/features/agent/toolSummary";
 import { CodeBlock } from "@/features/chat/CodeBlock";
 import type { ChatMessage } from "@/lib/tauri";
 
@@ -84,7 +86,7 @@ function AssistantBubble({
         </span>
       )}
       {message.switches?.map((sw, i) => (
-        <span key={i} className="text-xs text-warning">{`${sw.from} busy (${sw.reason}) → next provider`}</span>
+        <span key={i} className="text-xs text-warning">{`${sw.from}: ${sw.reason}${sw.to ? ` → ${sw.to}` : ""}`}</span>
       ))}
       <div className="markdown text-sm leading-relaxed">
         <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
@@ -116,19 +118,66 @@ function AssistantBubble({
 type Props = {
   messages: ChatMessage[];
   streamingId: string | null;
+  sending: boolean;
   onToolDecision?: (toolCallId: string, decision: ApprovalDecision) => void;
   onUndo?: (messageId: string, checkpointId: number) => Promise<string | null>;
   onApprovePlan?: () => void;
   onEditPlan?: () => void;
+  onOpenChanges?: () => void;
 };
 
-export function MessageList({ messages, streamingId, onToolDecision, onUndo, onApprovePlan, onEditPlan }: Props) {
+type Item = { kind: "single"; message: ChatMessage } | { kind: "group"; id: string; messages: ChatMessage[] };
+
+// Consecutive finished (not pending) tool messages collapse into one group; a pending approval, or a
+// lone tool call, stays its own item so it still gets full attention.
+function groupMessages(messages: ChatMessage[]): Item[] {
+  const items: Item[] = [];
+  let group: ChatMessage[] = [];
+  const flushGroup = () => {
+    if (group.length > 1) items.push({ kind: "group", id: group[0].id, messages: group });
+    else if (group.length === 1) items.push({ kind: "single", message: group[0] });
+    group = [];
+  };
+  for (const m of messages) {
+    if (m.role === "tool" && m.tool && m.tool.status !== "pending") {
+      group.push(m);
+    } else {
+      flushGroup();
+      items.push({ kind: "single", message: m });
+    }
+  }
+  flushGroup();
+  return items;
+}
+
+export function MessageList({ messages, streamingId, sending, onToolDecision, onUndo, onApprovePlan, onEditPlan, onOpenChanges }: Props) {
   const [openImage, setOpenImage] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const lastId = messages[messages.length - 1]?.id;
+  const items = groupMessages(messages);
 
   return (
     <div className="flex flex-col gap-4 p-4">
-      {messages.map((m) => {
+      {items.map((item, itemIndex) => {
+        if (item.kind === "group") {
+          const expanded = expandedGroups[item.id] ?? (sending && itemIndex === items.length - 1);
+          return (
+            <div key={item.id} className="flex justify-start">
+              <div className="flex max-w-[75ch] flex-1 flex-col gap-1.5">
+                <button
+                  type="button"
+                  className="flex w-fit items-center gap-1.5 text-xs text-muted-foreground"
+                  onClick={() => setExpandedGroups((prev) => ({ ...prev, [item.id]: !expanded }))}
+                >
+                  {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  {summarizeSteps(item.messages.map((m) => m.tool!))}
+                </button>
+                {expanded && item.messages.map((m) => <ToolCard key={m.id} message={m} onDecision={onToolDecision} onUndo={onUndo} />)}
+              </div>
+            </div>
+          );
+        }
+        const m = item.message;
         if (m.role === "user") {
           return (
             <div key={m.id} className="flex flex-col items-end gap-1.5">
@@ -164,6 +213,13 @@ export function MessageList({ messages, streamingId, onToolDecision, onUndo, onA
               <div className="max-w-[75ch] flex-1">
                 <ToolCard message={m} onDecision={onToolDecision} onUndo={onUndo} />
               </div>
+            </div>
+          );
+        }
+        if (m.done) {
+          return (
+            <div key={m.id} className="flex justify-start">
+              <DoneCard messageId={m.id} done={m.done} onUndo={onUndo} onOpenChanges={onOpenChanges ?? (() => {})} />
             </div>
           );
         }

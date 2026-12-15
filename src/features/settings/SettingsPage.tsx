@@ -14,9 +14,9 @@ const NAV = [
   { id: "skills", label: "Skills & commands" },
 ];
 
-type Props = { section?: string; onBack: () => void };
+type Props = { section?: string; onBack: () => void; project: { name: string; root: string } | null };
 
-export function SettingsPage({ section, onBack }: Props) {
+export function SettingsPage({ section, onBack, project }: Props) {
   const [active, setActive] = useState(section ?? "providers");
 
   // a deep link (e.g. the Sidebar's project button) picks the page to open
@@ -56,7 +56,7 @@ export function SettingsPage({ section, onBack }: Props) {
           {active === "providers" && <ProvidersSection />}
           {active === "router" && <RouterSection onNavigate={setActive} />}
           {active === "permissions" && <PermissionsSection />}
-          {active === "privacy" && <PrivacySection />}
+          {active === "privacy" && <PrivacySection project={project} />}
           {active === "skills" && <SkillsSection />}
         </div>
       </div>

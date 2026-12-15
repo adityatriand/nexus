@@ -65,7 +65,7 @@ export function RouterSection({ onNavigate }: Props) {
       .then(setStats)
       .catch(() => {});
     privacyGet()
-      .then((p) => setPrivacyGuard(p.guard))
+      .then((p) => setPrivacyGuard(p.effective))
       .catch(() => {});
   }, []);
 

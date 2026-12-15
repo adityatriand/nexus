@@ -1,11 +1,12 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { History, PanelLeft, PanelRight } from "lucide-react";
+import { ArrowDown, History, Loader2, PanelLeft, PanelRight, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChangesSheet } from "@/features/agent/ChangesSheet";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
-import { noProviderMessage, runAgentLoop } from "@/features/agent/loop";
+import { noProviderMessage, runAgentLoop, type TurnCommand, type TurnFile } from "@/features/agent/loop";
 import { Composer, type ComposerHandle } from "@/features/chat/Composer";
 import { findPath } from "@/features/chat/findPath";
 import { MessageList } from "@/features/chat/MessageList";
@@ -15,7 +16,8 @@ import { useChatStore } from "@/features/chat/store";
 import { ImportChatDialog } from "@/features/import/ImportChatDialog";
 import { notifyIfUnfocused } from "@/features/notify/notify";
 import { pick, type Usage } from "@/features/router/router";
-import type { Checkpoint, ChatMessage, ContextFolder, ProjectInfo, ProviderView, Session, SkillList, ToolCard } from "@/lib/tauri";
+import { useStickyScroll } from "@/lib/useStickyScroll";
+import type { Checkpoint, ChatMessage, ContextFolder, DoneSummary, PrivacySettings, ProjectInfo, ProviderView, Session, SkillList, ToolCard } from "@/lib/tauri";
 import {
   checkpointList,
   checkpointRevert,
@@ -52,15 +54,31 @@ function loadDismissedDocs(): Set<string> {
   }
 }
 
+// Builds the end-of-turn "Done" card message from what the agent loop (and the check command) reported.
+function doneMessage(
+  outcome: { status: DoneSummary["status"]; reason?: string },
+  files: TurnFile[],
+  commands: TurnCommand[],
+  check?: { command: string; ok: boolean },
+): ChatMessage {
+  return {
+    id: crypto.randomUUID(),
+    role: "assistant",
+    content: "",
+    created_at: Date.now(),
+    done: { ...outcome, files, commands, check },
+  };
+}
+
 export type WorkspaceHandle = { newSession: () => void; stop: () => void; isRunning: () => boolean };
 
-type Props = { onOpenSettings: (section?: string) => void };
+type Props = { onOpenSettings: (section?: string) => void; onProjectChange?: (project: { name: string; root: string } | null) => void };
 
-export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function WorkspacePage({ onOpenSettings }, ref) {
+export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function WorkspacePage({ onOpenSettings, onProjectChange }, ref) {
   const { state, dispatch } = useChatStore();
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [usage, setUsage] = useState<Usage>({});
-  const [privacyGuard, setPrivacyGuard] = useState(true);
+  const [privacy, setPrivacy] = useState<PrivacySettings>({ guard: true, project: null, effective: true });
   // sendWithFallback mutates this set as it walks the chain; invalidView is the read-only copy the UI renders from
   const invalidRef = useRef<Set<string>>(new Set());
   const [invalidView, setInvalidView] = useState<Set<string>>(new Set());
@@ -70,6 +88,13 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const requestIdRef = useRef<string | null>(null);
   const cancelledRef = useRef(false);
+  const stepRef = useRef(0);
+  const [status, setStatus] = useState<{ step: number; action: string } | null>(null);
+  const onStatus = useCallback((action: string) => {
+    if (action === "thinking") stepRef.current += 1;
+    setStatus({ step: stepRef.current, action });
+  }, []);
+  const { ref: scrollRef, stuck: atBottom, onScroll, scrollToBottom } = useStickyScroll<HTMLDivElement>(state.current?.messages);
 
   const [project, setProject] = useState<ProjectInfo | null>(null);
   const [projectError, setProjectError] = useState("");
@@ -103,9 +128,16 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     sessionsList().then((s) => dispatch({ type: "sessions", sessions: s }));
     usageLoad().then((u) => setUsage(u as Usage));
     permsGet().then((p) => setCommandAllowlist(p.command_allowlist));
-    privacyGet().then((p) => setPrivacyGuard(p.guard));
     loadSkills();
   }, [dispatch, loadSkills]);
+
+  // privacy_get reflects whichever project is open in Rust state, so re-read it whenever that changes
+  useEffect(() => {
+    onProjectChange?.(project ? { name: project.name, root: project.root } : null);
+    privacyGet()
+      .then(setPrivacy)
+      .catch(() => {});
+  }, [project, onProjectChange]);
 
   const persistSession = useCallback(async () => {
     if (currentRef.current) await sessionSave(currentRef.current);
@@ -145,7 +177,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     sessionGrantsRef.current.editsAllowed = false;
     setEditsAllowedView(false);
     setCheckpoints([]);
-  }, [dispatch]);
+    scrollToBottom();
+  }, [dispatch, scrollToBottom]);
 
   const handleOpen = useCallback(
     async (id: string) => {
@@ -153,6 +186,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       dispatch({ type: "open", session });
       sessionGrantsRef.current.editsAllowed = false;
       setEditsAllowedView(false);
+      scrollToBottom();
       refreshChanges(session.id);
       if (session.project_root) {
         try {
@@ -167,7 +201,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         setProject(null);
       }
     },
-    [dispatch, loadSkills, refreshChanges],
+    [dispatch, loadSkills, refreshChanges, scrollToBottom],
   );
 
   const handleDelete = useCallback(
@@ -200,20 +234,25 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   );
 
   const handleUndo = useCallback(
-    async (messageId: string, checkpointId: number): Promise<string | null> => {
+    // messageId is unused: the edit may now also be undone from the Done card, which isn't the tool's own
+    // message, so the matching tool card is found by checkpoint id instead
+    async (_messageId: string, checkpointId: number): Promise<string | null> => {
       const session = currentRef.current;
       if (!session) return "No active session";
       const results = await checkpointRevert(session.id, [checkpointId]);
       const result = results.find((r) => r.id === checkpointId);
-      const msg = session.messages.find((m) => m.id === messageId);
-      if (result?.ok && msg?.tool) {
-        dispatch({ type: "patch", id: messageId, patch: { tool: { ...msg.tool, reverted: true } } });
-        await persistSession();
+      if (result?.ok) {
+        const next = {
+          ...session,
+          messages: session.messages.map((m) => (m.tool?.checkpoint_id === checkpointId ? { ...m, tool: { ...m.tool, reverted: true } } : m)),
+        };
+        dispatch({ type: "open", session: next });
+        await sessionSave(next);
       }
       await refreshChanges();
       return result?.ok ? null : (result?.error ?? "revert failed");
     },
-    [dispatch, persistSession, refreshChanges],
+    [dispatch, refreshChanges],
   );
 
   const handleRevertAll = useCallback(
@@ -290,12 +329,13 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       sessionGrantsRef.current.editsAllowed = false;
       setEditsAllowedView(false);
       setCheckpoints([]);
+      scrollToBottom();
       if (importedProject) loadSkills();
       await sessionSave(session);
       dispatch({ type: "sessions", sessions: await sessionsList() });
       document.getElementById("composer")?.focus();
     },
-    [dispatch, loadSkills],
+    [dispatch, loadSkills, scrollToBottom],
   );
 
   const handleStop = useCallback(async () => {
@@ -345,14 +385,21 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
 
   // After a turn that applied ≥1 edit: run the check command, and on failure feed it back to the agent (≤2 automatic rounds).
   const runAgentAndCheck = useCallback(
-    async (history: ChatMessage[], activeProject: ProjectInfo | null, sessionId: string, round: number): Promise<void> => {
+    async (
+      history: ChatMessage[],
+      activeProject: ProjectInfo | null,
+      sessionId: string,
+      round: number,
+      accFiles: TurnFile[] = [],
+      accCommands: TurnCommand[] = [],
+    ): Promise<void> => {
       const result = await runAgentLoop({
         dispatch,
         providers,
         usage,
         invalid: invalidRef.current,
         pinned: currentRef.current?.pinned_provider ?? null,
-        privacyGuard,
+        privacyGuard: privacy.effective,
         project: activeProject,
         history,
         skills: skills.skills,
@@ -365,6 +412,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         },
         onStreamingId: setStreamingId,
         onSwitch: (sw) => setLastSwitch({ ...sw, at: Date.now() }),
+        onStatus,
         onUsage: setUsage,
         onActiveProvider: setActiveId,
         onAllowlistChange: setCommandAllowlist,
@@ -373,14 +421,35 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         isCancelled: () => cancelledRef.current,
       });
       await refreshChanges(sessionId);
+      const files = [...accFiles, ...result.files];
+      const commands = [...accCommands, ...result.commands];
 
-      if (result.status === "cancelled" || !result.editsApplied) return;
+      if (result.status === "cancelled" || !result.editsApplied) {
+        const outcome =
+          result.status === "cancelled"
+            ? { status: "stopped" as const }
+            : result.status === "no_provider"
+              ? { status: "failed" as const, reason: noProviderMessage(result.until) }
+              : result.status === "step_limit"
+                ? { status: "failed" as const, reason: "step limit reached" }
+                : { status: "done" as const };
+        dispatch({ type: "append", message: doneMessage(outcome, files, commands) });
+        await persistSession();
+        return;
+      }
       const command = await verifyGet().catch(() => null);
-      if (!command) return;
+      if (!command) {
+        dispatch({ type: "append", message: doneMessage({ status: "done" }, files, commands) });
+        await persistSession();
+        return;
+      }
 
+      onStatus(`running ${command}`);
       const { ok, tail } = await runCheckCard(command);
+      const check = { command, ok };
       if (ok) {
         dispatch({ type: "append", message: { id: crypto.randomUUID(), role: "assistant", content: "✓ Check passed.", created_at: Date.now() } });
+        dispatch({ type: "append", message: doneMessage({ status: "done" }, files, commands, check) });
         await persistSession();
         return;
       }
@@ -393,6 +462,18 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
             content: `Check still failing after ${round} automatic round(s). Stopping.`,
             created_at: Date.now(),
           },
+        });
+        dispatch({
+          type: "append",
+          message: doneMessage(
+            {
+              status: cancelledRef.current ? "stopped" : "failed",
+              reason: cancelledRef.current ? undefined : `check still failing after ${round} automatic round(s)`,
+            },
+            files,
+            commands,
+            check,
+          ),
         });
         await persistSession();
         return;
@@ -407,9 +488,9 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       };
       dispatch({ type: "append", message: followup });
       await persistSession();
-      await runAgentAndCheck([...base, followup], activeProject, sessionId, round + 1);
+      await runAgentAndCheck([...base, followup], activeProject, sessionId, round + 1, files, commands);
     },
-    [commandAllowlist, dispatch, persistSession, privacyGuard, providers, requestApproval, runCheckCard, skills.skills, usage, refreshChanges],
+    [commandAllowlist, dispatch, onStatus, persistSession, privacy.effective, providers, requestApproval, runCheckCard, skills.skills, usage, refreshChanges],
   );
 
   const handleSend = useCallback(
@@ -448,19 +529,23 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       }
 
       cancelledRef.current = false;
+      stepRef.current = 0;
+      setStatus(null);
       setSending(true);
+      scrollToBottom();
 
       await runAgentAndCheck([...session.messages, userMsg], activeProject, session.id, 1);
 
       requestIdRef.current = null;
       setSending(false);
       setStreamingId(null);
+      setStatus(null);
       setInvalidView(new Set(invalidRef.current));
       setEditsAllowedView(sessionGrantsRef.current.editsAllowed);
       dispatch({ type: "sessions", sessions: await sessionsList() });
       notifyIfUnfocused("Nexus finished", currentRef.current?.title || "New session");
     },
-    [dispatch, loadSkills, project, runAgentAndCheck, state.current],
+    [dispatch, loadSkills, project, runAgentAndCheck, scrollToBottom, state.current],
   );
 
   const handleApprovePlan = useCallback(async () => {
@@ -475,7 +560,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
 
   const noneAvailable =
     state.current &&
-    pick(providers, usage, Date.now(), { invalid: invalidView, tried: new Set(), pinned: state.current.pinned_provider, privacyGuard });
+    pick(providers, usage, Date.now(), { invalid: invalidView, tried: new Set(), pinned: state.current.pinned_provider, privacyGuard: privacy.effective });
 
   return (
     <div className="flex h-full w-full">
@@ -484,6 +569,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
           sessions={state.sessions}
           currentId={state.current?.id ?? null}
           project={project}
+          privacy={privacy}
+          onPrivacyChange={setPrivacy}
           onNew={handleNew}
           onOpen={handleOpen}
           onDelete={handleDelete}
@@ -503,6 +590,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
             sessions={state.sessions}
             currentId={state.current?.id ?? null}
             project={project}
+            privacy={privacy}
+            onPrivacyChange={setPrivacy}
             onNew={() => {
               handleNew();
               setSidebarOpen(false);
@@ -550,6 +639,22 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
                   {editsAllowedView ? "Edits allowed this session" : "Mode: Ask before edits"}
                 </span>
               )}
+              {project && !privacy.effective && (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-1 text-xs text-warning">
+                        <TriangleAlert className="size-3" />
+                        Open project — data may be used for training
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      This project is set to Open: providers that may train on your data are allowed. Change it from the project button in the
+                      sidebar, or Settings › Privacy.
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              )}
             </header>
             {projectError && <p className="px-6 pt-2 text-sm text-destructive">{projectError}</p>}
             {project &&
@@ -566,17 +671,33 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
                     </Button>
                   </div>
                 ))}
-            <div className="flex-1 overflow-y-auto">
-              <div className="mx-auto w-full max-w-3xl px-4">
-                <MessageList
-                  messages={state.current.messages}
-                  streamingId={streamingId}
-                  onToolDecision={handleToolDecision}
-                  onUndo={handleUndo}
-                  onApprovePlan={handleApprovePlan}
-                  onEditPlan={handleEditPlan}
-                />
+            <div className="relative flex-1">
+              <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto">
+                <div className="mx-auto w-full max-w-3xl px-4">
+                  <MessageList
+                    messages={state.current.messages}
+                    streamingId={streamingId}
+                    sending={sending}
+                    onToolDecision={handleToolDecision}
+                    onUndo={handleUndo}
+                    onApprovePlan={handleApprovePlan}
+                    onEditPlan={handleEditPlan}
+                    onOpenChanges={() => setChangesOpen(true)}
+                  />
+                </div>
               </div>
+              {!atBottom && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  aria-label="Jump to latest"
+                  className="absolute bottom-4 left-1/2 -translate-x-1/2 shadow-md"
+                  onClick={() => scrollToBottom("smooth")}
+                >
+                  <ArrowDown /> Jump to latest
+                </Button>
+              )}
             </div>
             {noneAvailable?.provider === null && !sending && (
               <p className="px-6 text-sm text-muted-foreground">{noProviderMessage(noneAvailable.until)}</p>
@@ -586,6 +707,15 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
                 <span className="flex-1">No project open — Nexus can only chat. Open a project or paste a folder path so it can read your code.</span>
                 <Button type="button" variant="outline" size="sm" onClick={handleOpenProject}>
                   Open project
+                </Button>
+              </div>
+            )}
+            {sending && status && (
+              <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pb-1 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                <span className="min-w-0 flex-1 truncate">{`Working · step ${status.step} · ${status.action}`}</span>
+                <Button type="button" variant="ghost" size="xs" onClick={handleStop}>
+                  Stop
                 </Button>
               </div>
             )}
@@ -615,7 +745,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       </div>
 
       <aside className="hidden shrink-0 border-l border-border bg-card xl:block xl:w-72">
-        <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} privacyGuard={privacyGuard} />
+        <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} privacyGuard={privacy.effective} />
       </aside>
 
       <Sheet open={routerOpen} onOpenChange={setRouterOpen}>
@@ -623,7 +753,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
           <SheetHeader className="sr-only">
             <SheetTitle>Router</SheetTitle>
           </SheetHeader>
-          <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} privacyGuard={privacyGuard} />
+          <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} privacyGuard={privacy.effective} />
         </SheetContent>
       </Sheet>
 

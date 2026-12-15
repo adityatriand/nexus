@@ -14,11 +14,15 @@ import { checkpointList, cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSe
 export const STEP_LIMIT = 25;
 const MAX_TOKENS = 2048;
 
-export type LoopResult =
-  | { status: "done"; editsApplied: boolean }
-  | { status: "cancelled"; editsApplied: boolean }
-  | { status: "no_provider"; until: number | null; editsApplied: boolean }
-  | { status: "step_limit"; editsApplied: boolean };
+export type TurnFile = { path: string; added: number; removed: number; checkpoint_id?: number };
+export type TurnCommand = { command: string; status: string };
+
+export type LoopResult = (
+  | { status: "done" }
+  | { status: "cancelled" }
+  | { status: "no_provider"; until: number | null }
+  | { status: "step_limit" }
+) & { editsApplied: boolean; files: TurnFile[]; commands: TurnCommand[] };
 
 export function noProviderMessage(until: number | null): string {
   if (until === null) return "Add a key in Providers";
@@ -42,7 +46,9 @@ export const AGENT_RULES = `You are Nexus, an autonomous coding agent working in
 Use tools to inspect the project before making changes; don't invent paths or behavior you haven't read.
 edit_file needs an exact, unique old_text, copied from a prior read_file result WITHOUT the line-number prefix.
 Prefer small, targeted edits over rewriting whole files.
-When you are done, answer briefly.`;
+When you finish, end with a short summary: what you changed (files), how you checked it (commands and their
+result — say clearly if a check failed or could not run), and anything left to do. Never claim success if a
+check failed.`;
 
 export const PLAN_MODE_RULES =
   "PLAN MODE: investigate with read-only tools, then answer with a short numbered plan of the changes " +
@@ -85,7 +91,7 @@ export function toSendMessages(history: ChatMessage[]): SendMessage[] {
       const calls = m.tool_calls?.filter((tc) => answered.has(tc.id));
       return { ...m, tool_calls: calls && calls.length > 0 ? calls : undefined };
     })
-    .filter((m) => !m.error && (m.content.trim() || (m.tool_calls?.length ?? 0) > 0 || m.role === "tool"))
+    .filter((m) => !m.done && !m.error && (m.content.trim() || (m.tool_calls?.length ?? 0) > 0 || m.role === "tool"))
     .map((m) => ({ role: m.role, content: m.content, images: m.images, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id }));
 }
 
@@ -129,7 +135,9 @@ export type RunAgentOpts = {
   planMode?: boolean;
   onRequestId: (id: string | null) => void;
   onStreamingId: (id: string | null) => void;
-  onSwitch: (sw: { from: string; reason: string }) => void;
+  onSwitch: (sw: { from: string; reason: string; to?: string }) => void;
+  // one line describing what the loop is doing right now, for the "Working · step N · …" status line
+  onStatus: (action: string) => void;
   onUsage: (usage: Usage) => void;
   onActiveProvider: (id: string) => void;
   onAllowlistChange: (list: string[]) => void;
@@ -141,7 +149,9 @@ export type RunAgentOpts = {
 // text-mode providers signal an unparseable <tool> block this way; there is no real tool to run
 const PARSE_ERROR_TOOL = "__parse_error__";
 
-async function runTool(tc: ToolCall, opts: RunAgentOpts, appliedTracker: { applied: boolean }): Promise<string> {
+type TurnTracker = { applied: boolean; files: TurnFile[]; commands: TurnCommand[] };
+
+async function runTool(tc: ToolCall, opts: RunAgentOpts, turn: TurnTracker): Promise<string> {
   const msgId = crypto.randomUUID();
   if (tc.name === PARSE_ERROR_TOOL) {
     const text = `tool call could not be parsed: ${tc.args}`;
@@ -167,6 +177,7 @@ async function runTool(tc: ToolCall, opts: RunAgentOpts, appliedTracker: { appli
 
   if (permission === "skill") {
     const name = String(args.name ?? "");
+    opts.onStatus(`loading skill ${name}`);
     const match = opts.skills.find((s) => s.name === name);
     let text: string;
     if (!match) {
@@ -189,6 +200,9 @@ async function runTool(tc: ToolCall, opts: RunAgentOpts, appliedTracker: { appli
   }
 
   if (permission === "read") {
+    const subject = tc.name === "search" ? String(args.pattern ?? "") : String(args.path ?? "");
+    const verb = tc.name === "search" ? "searching" : tc.name === "list_dir" ? "listing" : "reading";
+    opts.onStatus(`${verb} ${subject}`);
     let text: string;
     try {
       text = await execRead(tc.name, args);
@@ -205,17 +219,11 @@ async function runTool(tc: ToolCall, opts: RunAgentOpts, appliedTracker: { appli
     return text;
   }
 
-  if (permission === "edit") return runEdit(tc, args, msgId, opts, appliedTracker);
-  return runCommand(tc, args, msgId, opts);
+  if (permission === "edit") return runEdit(tc, args, msgId, opts, turn);
+  return runCommand(tc, args, msgId, opts, turn);
 }
 
-async function runEdit(
-  tc: ToolCall,
-  args: Record<string, unknown>,
-  msgId: string,
-  opts: RunAgentOpts,
-  appliedTracker: { applied: boolean },
-): Promise<string> {
+async function runEdit(tc: ToolCall, args: Record<string, unknown>, msgId: string, opts: RunAgentOpts, turn: TurnTracker): Promise<string> {
   let preview;
   try {
     preview =
@@ -242,18 +250,20 @@ async function runEdit(
   const apply = async (): Promise<string> => {
     if (opts.isCancelled()) {
       const text = "edit not applied: stopped by the user";
-      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+      // keep card.summary ("<path> +N −N") so the finished card still shows which file this was
+      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied" } });
       return text;
     }
+    opts.onStatus(`editing ${preview.path}`);
     try {
       await fsApply(opts.sessionId, preview.path, preview.after, preview.before_hash);
     } catch (e) {
       // e.g. the file changed after the preview: tell the model instead of crashing the loop
       const text = `edit not applied: ${String(e)}`;
-      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "failed", summary: text } });
+      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "failed" } });
       return text;
     }
-    appliedTracker.applied = true;
+    turn.applied = true;
     // newest checkpoint for this path is the one this edit just created; it's how the Undo button finds it
     let checkpointId: number | undefined;
     try {
@@ -263,34 +273,37 @@ async function runEdit(
     } catch {
       checkpointId = undefined;
     }
+    turn.files.push({ path: preview.path, added, removed, checkpoint_id: checkpointId });
     const text = `applied: +${added} −${removed} lines`;
-    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "applied", summary: text, checkpoint_id: checkpointId } });
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "applied", checkpoint_id: checkpointId } });
     return text;
   };
 
   if (opts.sessionGrants.editsAllowed) return apply();
 
+  opts.onStatus("waiting for your approval");
   const decision = await opts.requestApproval(tc.id, card);
   if (decision.action === "deny") {
     const text = `User denied this edit.${decision.note ? ` Note: ${decision.note}` : ""}`;
-    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied" } });
     return text;
   }
   if (decision.action === "allow_session") opts.sessionGrants.editsAllowed = true;
   return apply();
 }
 
-async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: string, opts: RunAgentOpts): Promise<string> {
+async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: string, opts: RunAgentOpts, turn: TurnTracker): Promise<string> {
   const command = String(args.command ?? "");
   const allowed = opts.commandAllowlist.includes(command);
   const card: ToolCard = { name: "run_command", args: tc.args, permission: "command", status: allowed ? "auto" : "pending", summary: command };
   appendToolMessage(opts.dispatch, msgId, tc.id, "", card);
 
   if (!allowed) {
+    opts.onStatus("waiting for your approval");
     const decision = await opts.requestApproval(tc.id, card);
     if (decision.action === "deny") {
       const text = `User denied this command.${decision.note ? ` Note: ${decision.note}` : ""}`;
-      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+      patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied" } });
       return text;
     }
     if (decision.action === "always_allow") {
@@ -307,9 +320,10 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
   // Allow then Stop: nothing has started yet, so there is no request to cancel
   if (opts.isCancelled()) {
     const text = "command not run: stopped by the user";
-    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied" } });
     return text;
   }
+  opts.onStatus(`running ${command}`);
   patchMessage(opts.dispatch, msgId, { tool: { ...card, status: "ran" } });
   const requestId = crypto.randomUUID();
   opts.onRequestId(requestId);
@@ -320,13 +334,15 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
     });
   } catch (e) {
     const text = `command failed to start: ${String(e)}`;
-    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "failed", summary: text } });
+    turn.commands.push({ command, status: "failed to start" });
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "failed" } });
     return text;
   } finally {
     opts.onRequestId(null);
   }
 
   const status = res.cancelled ? "cancelled" : res.timed_out ? "timed out" : `exit ${res.code}`;
+  turn.commands.push({ command, status });
   const text = capResult(`${status}\n${res.tail}`);
   patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "ran", summary: `${command} — ${status}`, output: res.tail } });
   return text;
@@ -352,8 +368,11 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   // per-run bookkeeping for the "broken tool call twice" fallback (F-2/AC-8)
   const brokenCount = new Map<string, number>();
   const excluded = new Set<string>();
+  // per-run bookkeeping so a provider error is shown once, and a provider failing repeatedly stops being retried
+  const providerFailCount = new Map<string, number>();
+  const shownSwitchNotes = new Set<string>();
   const needsVision = apiMessages.some((m) => (m.images?.length ?? 0) > 0);
-  const appliedTracker = { applied: false };
+  const turn: TurnTracker = { applied: false, files: [], commands: [] };
 
   const buildBody = (provider: ProviderView): ChatBody => {
     const budget = Math.floor(provider.context_tokens * 0.7) - MAX_TOKENS;
@@ -373,14 +392,15 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   };
 
   for (let step = 0; step < STEP_LIMIT; step++) {
-    if (opts.isCancelled()) return { status: "cancelled", editsApplied: appliedTracker.applied };
+    if (opts.isCancelled()) return { status: "cancelled", editsApplied: turn.applied, files: turn.files, commands: turn.commands };
 
+    opts.onStatus("thinking");
     const assistantId = crypto.randomUUID();
     dispatch({ type: "append", message: { id: assistantId, role: "assistant", content: "", created_at: Date.now() } });
     opts.onStreamingId(assistantId);
 
     let content = "";
-    const switches: { from: string; reason: string }[] = [];
+    const switches: { from: string; reason: string; to?: string }[] = [];
     const requestId = crypto.randomUUID();
     opts.onRequestId(requestId);
 
@@ -398,11 +418,22 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
         content += delta;
         dispatch({ type: "appendText", id: assistantId, delta });
       },
+      onAttempt: (provider) => opts.onStatus(`thinking with ${provider.name}`),
       onSwitch: (sw) => {
         content = "";
-        switches.push(sw);
-        dispatch({ type: "addSwitch", id: assistantId, sw });
-        opts.onSwitch(sw);
+        const providerId = opts.providers.find((p) => p.name === sw.from)?.id;
+        if (providerId && !excluded.has(providerId)) {
+          const count = (providerFailCount.get(providerId) ?? 0) + 1;
+          providerFailCount.set(providerId, count);
+          if (/too large/i.test(sw.reason) || count >= 3) excluded.add(providerId);
+        }
+        // show each provider's failure once per run — it fails the same way on every retry otherwise
+        if (!shownSwitchNotes.has(sw.from)) {
+          shownSwitchNotes.add(sw.from);
+          switches.push(sw);
+          dispatch({ type: "addSwitch", id: assistantId, sw });
+          opts.onSwitch(sw);
+        }
       },
       onUsage: (u) => {
         usage = u;
@@ -425,8 +456,8 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
       patchMessage(dispatch, assistantId, { error });
       await opts.onPersist();
       return result.cancelled
-        ? { status: "cancelled", editsApplied: appliedTracker.applied }
-        : { status: "no_provider", until: result.until, editsApplied: appliedTracker.applied };
+        ? { status: "cancelled", editsApplied: turn.applied, files: turn.files, commands: turn.commands }
+        : { status: "no_provider", until: result.until, editsApplied: turn.applied, files: turn.files, commands: turn.commands };
     }
 
     patchMessage(dispatch, assistantId, {
@@ -442,13 +473,13 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     if (result.toolCalls.length === 0) {
       if (planMode) patchMessage(dispatch, assistantId, { plan: true });
       await opts.onPersist();
-      return { status: "done", editsApplied: appliedTracker.applied };
+      return { status: "done", editsApplied: turn.applied, files: turn.files, commands: turn.commands };
     }
 
     apiMessages.push({ role: "assistant", content, tool_calls: result.toolCalls });
     for (const tc of result.toolCalls) {
-      if (opts.isCancelled()) return { status: "cancelled", editsApplied: appliedTracker.applied };
-      const resultText = await runTool(tc, opts, appliedTracker);
+      if (opts.isCancelled()) return { status: "cancelled", editsApplied: turn.applied, files: turn.files, commands: turn.commands };
+      const resultText = await runTool(tc, opts, turn);
       apiMessages.push({ role: "tool", content: resultText, tool_call_id: tc.id });
 
       const brokenJson = tc.name === PARSE_ERROR_TOOL || resultText.startsWith("invalid JSON arguments:");
@@ -472,5 +503,5 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     message: { id: crypto.randomUUID(), role: "assistant", content: "", error: "Step limit reached.", created_at: Date.now() },
   });
   await opts.onPersist();
-  return { status: "step_limit", editsApplied: appliedTracker.applied };
+  return { status: "step_limit", editsApplied: turn.applied, files: turn.files, commands: turn.commands };
 }

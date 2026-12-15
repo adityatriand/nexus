@@ -40,7 +40,9 @@ export type TestResult = { ok: boolean; status: number; latency_ms: number; mess
 
 export type ChatResult = { status: number; retry_after_s: number | null; error: string | null; redacted: number };
 
-export type PrivacySettings = { guard: boolean };
+// guard: the global default. project: this project's override (null = follows the global default).
+// effective: what llm_chat actually enforces right now (the project override, else the global default).
+export type PrivacySettings = { guard: boolean; project: boolean | null; effective: boolean };
 
 export function privacyGet(): Promise<PrivacySettings> {
   return invoke("privacy_get", {});
@@ -48,6 +50,11 @@ export function privacyGet(): Promise<PrivacySettings> {
 
 export function privacySet(guard: boolean): Promise<PrivacySettings> {
   return invoke("privacy_set", { guard });
+}
+
+// guard: null makes the open project follow the global default again
+export function privacyProjectSet(guard: boolean | null): Promise<PrivacySettings> {
+  return invoke("privacy_project_set", { guard });
 }
 
 export type LlmEvent = { event: "chunk"; data: { data: unknown } } | { event: "done" };
@@ -137,6 +144,15 @@ export type ToolCard = {
   reverted?: boolean;
 };
 
+// One finished turn's file edits + commands, shown as the "Done" card and excluded from the model history.
+export type DoneSummary = {
+  status: "done" | "stopped" | "failed";
+  reason?: string;
+  files: { path: string; added: number; removed: number; checkpoint_id?: number }[];
+  commands: { command: string; status: string }[];
+  check?: { command: string; ok: boolean };
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "tool";
@@ -146,7 +162,7 @@ export type ChatMessage = {
   provider?: string;
   model?: string;
   error?: string;
-  switches?: { from: string; reason: string }[];
+  switches?: { from: string; reason: string; to?: string }[];
   ttft_ms?: number;
   created_at: number;
   tool_calls?: { id: string; name: string; args: string }[];
@@ -156,6 +172,8 @@ export type ChatMessage = {
   plan?: boolean;
   // secrets replaced with [REDACTED:<kind>] before this message's request was sent
   redacted?: number;
+  // end-of-turn summary card; never sent back to the model (see toSendMessages)
+  done?: DoneSummary;
 };
 
 export type Session = {

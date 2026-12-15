@@ -405,11 +405,39 @@ fn config_get(state: tauri::State<'_, AppState>) -> config::ConfigView {
     state.config.lock().unwrap().to_view()
 }
 
+fn project_key(state: &AppState) -> Option<String> {
+    state
+        .project
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 fn privacy_get(state: tauri::State<'_, AppState>) -> config::PrivacySettings {
-    config::PrivacySettings {
-        guard: state.config.lock().unwrap().privacy_guard,
+    let root = project_key(&state);
+    state.config.lock().unwrap().privacy_for(root.as_deref())
+}
+
+/// `guard: None` = the open project follows the global setting again
+#[tauri::command]
+fn privacy_project_set(
+    guard: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<config::PrivacySettings, String> {
+    let root = project_key(&state).ok_or("no project open")?;
+    let mut cfg = state.config.lock().unwrap();
+    match guard {
+        Some(g) => {
+            cfg.project_privacy.insert(root.clone(), g);
+        }
+        None => {
+            cfg.project_privacy.remove(&root);
+        }
     }
+    config::save(&state.path, &cfg)?;
+    Ok(cfg.privacy_for(Some(&root)))
 }
 
 #[tauri::command]
@@ -420,9 +448,8 @@ fn privacy_set(
     let mut cfg = state.config.lock().unwrap();
     cfg.privacy_guard = guard;
     config::save(&state.path, &cfg)?;
-    Ok(config::PrivacySettings {
-        guard: cfg.privacy_guard,
-    })
+    let root = project_key(&state);
+    Ok(cfg.privacy_for(root.as_deref()))
 }
 
 #[tauri::command]
@@ -524,7 +551,13 @@ async fn llm_chat(
             .filter(|p| !p.api_key.is_empty())
             .map(|p| p.api_key.clone())
             .collect();
-        (provider, cfg.privacy_guard, extra_keys)
+        // the open project's override wins over the global switch
+        let root = project_key(&state);
+        (
+            provider,
+            cfg.privacy_for(root.as_deref()).effective,
+            extra_keys,
+        )
     };
     if let Some(blocked) = llm::privacy_block(guard, &provider) {
         return Ok(blocked);
@@ -616,6 +649,7 @@ pub fn run() {
             config_get,
             privacy_get,
             privacy_set,
+            privacy_project_set,
             config_set_provider,
             config_set_order,
             config_add_provider,

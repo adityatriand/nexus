@@ -4,8 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import type { ConfigView, ProviderView } from "@/lib/tauri";
-import { configGet, configSetProvider, privacyGet, privacySet } from "@/lib/tauri";
+import { PrivacyChoices } from "@/features/settings/PrivacyChoices";
+import type { ConfigView, PrivacySettings, ProviderView } from "@/lib/tauri";
+import { configGet, configSetProvider, privacyGet, privacyProjectSet, privacySet } from "@/lib/tauri";
 
 const PROTECTIONS = [
   "Secret files are never read or searched: .env, private keys, keystores, credential files, .npmrc/.netrc, *.tfstate…",
@@ -15,9 +16,11 @@ const PROTECTIONS = [
   "A local model (custom provider on http://localhost) never leaves the Mac.",
 ];
 
-export function PrivacySection() {
+type Props = { project: { name: string; root: string } | null };
+
+export function PrivacySection({ project }: Props) {
   const [config, setConfig] = useState<ConfigView | null>(null);
-  const [guard, setGuard] = useState(true);
+  const [privacy, setPrivacy] = useState<PrivacySettings>({ guard: true, project: null, effective: true });
   const [error, setError] = useState("");
   const [confirmTarget, setConfirmTarget] = useState<ProviderView | null>(null);
 
@@ -26,13 +29,23 @@ export function PrivacySection() {
       .then(setConfig)
       .catch((e) => setError(String(e)));
     privacyGet()
-      .then((p) => setGuard(p.guard))
+      .then(setPrivacy)
       .catch(() => {});
-  }, []);
+    // the open project can change while Settings isn't mounted; re-read once it's back
+  }, [project]);
 
   const toggleGuard = useCallback(async (checked: boolean) => {
     try {
-      setGuard((await privacySet(checked)).guard);
+      setPrivacy(await privacySet(checked));
+      setError("");
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  const setProjectPrivacy = useCallback(async (next: boolean | null) => {
+    try {
+      setPrivacy(await privacyProjectSet(next));
       setError("");
     } catch (e) {
       setError(String(e));
@@ -62,14 +75,29 @@ export function PrivacySection() {
       {error && <p className="text-sm text-destructive">{error}</p>}
 
       <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-5">
-        <h2 className="text-sm font-semibold">Privacy guard</h2>
+        <h2 className="text-sm font-semibold">Default for all projects</h2>
         <Label className="flex h-9 cursor-pointer items-center gap-2 text-sm">
-          <Switch checked={guard} onCheckedChange={toggleGuard} />
+          <Switch checked={privacy.guard} onCheckedChange={toggleGuard} />
           Block providers that may train on your data
         </Label>
         <p className="pl-10 text-xs text-muted-foreground">
           When on, Nexus refuses to send to a provider marked "may train", even if it's next in the fallback order.
         </p>
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-5">
+        <h2 className="text-sm font-semibold">This project</h2>
+        {project ? (
+          <>
+            <p className="text-xs text-muted-foreground">
+              {`${project.name} is currently `}
+              <span className={privacy.effective ? "text-success" : "text-warning"}>{privacy.effective ? "private" : "open"}</span>.
+            </p>
+            <PrivacyChoices privacy={privacy} onSelect={setProjectPrivacy} />
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">Open a project to set its own privacy.</p>
+        )}
       </div>
 
       <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-5">

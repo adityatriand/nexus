@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { FileText, Search, Terminal } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, FileText, Folder, Search, Terminal, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApprovalCard, type ApprovalDecision } from "@/features/agent/ApprovalCard";
-import type { ChatMessage } from "@/lib/tauri";
+import { commandOutcome, editStats } from "@/features/agent/toolSummary";
+import type { ChatMessage, ToolCard as ToolCardData } from "@/lib/tauri";
 
 type Props = {
   message: ChatMessage;
@@ -10,27 +11,62 @@ type Props = {
   onUndo?: (messageId: string, checkpointId: number) => Promise<string | null>;
 };
 
-function parsedPath(args: string): string | null {
+const VERBS: Record<string, string> = {
+  read_file: "Read",
+  list_dir: "Listed",
+  search: "Searched",
+  edit_file: "Edited",
+  write_file: "Created",
+  run_command: "Ran",
+  check: "Ran",
+  use_skill: "Loaded skill",
+};
+
+// The path/pattern/command/skill name this tool call acted on, straight from its JSON args.
+function toolSubject(tool: ToolCardData): string {
   try {
-    const parsed = JSON.parse(args) as Record<string, unknown>;
-    return typeof parsed.path === "string" ? parsed.path : null;
+    const parsed = JSON.parse(tool.args) as Record<string, unknown>;
+    for (const key of ["path", "command", "pattern", "name"]) {
+      if (typeof parsed[key] === "string") return parsed[key] as string;
+    }
   } catch {
-    return null;
+    // not JSON (e.g. a parse-error placeholder) — no subject to show
   }
+  return "";
 }
 
-function AutoIcon({ name }: { name: string }) {
+function ToolIcon({ name }: { name: string }) {
   if (name === "search") return <Search className="size-4 shrink-0 text-muted-foreground" />;
-  if (name === "run_command") return <Terminal className="size-4 shrink-0 text-muted-foreground" />;
+  if (name === "list_dir") return <Folder className="size-4 shrink-0 text-muted-foreground" />;
+  if (name === "run_command" || name === "check") return <Terminal className="size-4 shrink-0 text-muted-foreground" />;
+  if (name === "use_skill") return <BookOpen className="size-4 shrink-0 text-muted-foreground" />;
   return <FileText className="size-4 shrink-0 text-muted-foreground" />;
 }
 
-// One tool call: an auto-allowed line, a pending approval card, or its terminal result.
+type Tone = "muted" | "success" | "danger";
+const TONE_CLASS: Record<Tone, string> = { muted: "text-muted-foreground", success: "text-success", danger: "text-destructive" };
+
+function toolResult(tool: ToolCardData, content: string): { text: string; tone: Tone } {
+  if (tool.status === "denied") return { text: "denied", tone: "danger" };
+  const outcome = commandOutcome(tool.summary);
+  if (outcome) return { text: outcome, tone: outcome === "exit 0" ? "success" : "danger" };
+  if (tool.status === "failed") return { text: `failed: ${(content || tool.summary).slice(0, 80)}`, tone: "danger" };
+  if (tool.status === "applied") return { text: editStats(tool.summary) ?? "applied", tone: "success" };
+  return { text: tool.summary, tone: "muted" };
+}
+
+// One tool call: a pending approval (full design, needs attention) or its compact finished/auto-allowed line.
 export function ToolCard({ message, onDecision, onUndo }: Props) {
   const tool = message.tool;
   const [undoError, setUndoError] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   if (!tool) return null;
+
+  if (tool.status === "pending" && message.tool_call_id && onDecision) {
+    const toolCallId = message.tool_call_id;
+    return <ApprovalCard tool={tool} onDecision={(decision) => onDecision(toolCallId, decision)} />;
+  }
 
   const handleUndo = async () => {
     if (!onUndo || tool.checkpoint_id === undefined) return;
@@ -40,45 +76,54 @@ export function ToolCard({ message, onDecision, onUndo }: Props) {
     setUndoError(error);
   };
 
-  if (tool.status === "auto") {
-    const path = parsedPath(tool.args);
-    return (
-      <div className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3.5 py-2.5 text-sm">
-        <AutoIcon name={tool.name} />
-        <span className="font-mono">{tool.name}</span>
-        {path && <span className="min-w-0 flex-1 truncate text-muted-foreground">{path}</span>}
-        <span className={`shrink-0 text-xs text-muted-foreground ${path ? "" : "flex-1"}`}>{tool.summary}</span>
-      </div>
-    );
-  }
-
-  if (tool.status === "pending" && message.tool_call_id && onDecision) {
-    const toolCallId = message.tool_call_id;
-    return <ApprovalCard tool={tool} onDecision={(decision) => onDecision(toolCallId, decision)} />;
-  }
-
-  const borderColor =
-    tool.status === "denied" || tool.status === "failed" ? "border-destructive" : tool.status === "applied" ? "border-success" : "border-border";
-
+  const verb = VERBS[tool.name] ?? tool.name;
+  const subject = toolSubject(tool);
+  const result = toolResult(tool, message.content);
   const canUndo = tool.status === "applied" && !tool.reverted && tool.checkpoint_id !== undefined && onUndo;
+  const expandable = Boolean(tool.diff || tool.output);
 
   return (
-    <div className={`flex flex-col gap-2 rounded-lg border ${borderColor} bg-card p-3 text-sm`}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-mono text-xs text-muted-foreground">{tool.name}</span>
-        <span className="text-xs text-muted-foreground">{tool.reverted ? "reverted" : tool.status}</span>
-      </div>
-      <p>{tool.summary}</p>
-      {tool.output && (
-        <pre className="max-h-60 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs">{tool.output}</pre>
-      )}
-      {canUndo && (
-        <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" className="h-7 w-fit" disabled={undoing} onClick={handleUndo}>
-            {undoing ? "Undoing…" : "Undo"}
+    <div className="flex flex-col gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-sm">
+      <div className="flex items-center gap-2.5">
+        <ToolIcon name={tool.name} />
+        <span className="shrink-0 text-xs text-muted-foreground">{verb}</span>
+        {subject && (
+          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={subject}>
+            {subject}
+          </span>
+        )}
+        <span className={`shrink-0 font-mono text-xs ${TONE_CLASS[result.tone]} ${subject ? "" : "flex-1"}`}>
+          {tool.reverted ? "reverted" : result.text}
+        </span>
+        {canUndo && (
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={`Undo edit to ${subject}`} disabled={undoing} onClick={handleUndo}>
+            <Undo2 className="size-3.5" />
           </Button>
-          {undoError && <span className="text-xs text-destructive">{undoError}</span>}
-        </div>
+        )}
+        {expandable && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={expanded ? "Collapse details" : "Expand details"}
+            onClick={() => setExpanded((e) => !e)}
+          >
+            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+          </Button>
+        )}
+      </div>
+      {undoError && <span className="text-xs text-destructive">{undoError}</span>}
+      {expanded && tool.diff && (
+        <pre className="max-h-80 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs">
+          {tool.diff.split("\n").map((line, i) => (
+            <div key={i} className={line.startsWith("+") ? "text-success" : line.startsWith("-") ? "text-destructive" : ""}>
+              {line || " "}
+            </div>
+          ))}
+        </pre>
+      )}
+      {expanded && tool.output && (
+        <pre className="max-h-60 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs">{tool.output}</pre>
       )}
     </div>
   );

@@ -16,7 +16,7 @@ export type Action =
   | { type: "patch"; id: string; patch: Partial<ChatMessage> }
   | { type: "appendText"; id: string; delta: string }
   | { type: "appendToolOutput"; id: string; delta: string }
-  | { type: "addSwitch"; id: string; sw: { from: string; reason: string } }
+  | { type: "addSwitch"; id: string; sw: { from: string; reason: string; to?: string } }
   | { type: "title"; title: string };
 
 function mapMessage(state: State, id: string, fn: (m: ChatMessage) => ChatMessage): State {

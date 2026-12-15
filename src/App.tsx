@@ -11,6 +11,8 @@ export default function App() {
   const hideSplash = useCallback(() => setSplash(false), []);
   const [page, setPage] = useState<Page>("workspace");
   const [settingsSection, setSettingsSection] = useState<string | undefined>(undefined);
+  // the project currently open in the workspace, mirrored here so Settings › Privacy can show it too
+  const [openProject, setOpenProject] = useState<{ name: string; root: string } | null>(null);
   const workspaceRef = useRef<WorkspaceHandle>(null);
   // ⌘N / ⌘K must work from any page: stash the action and run it once Workspace has mounted
   const pendingActionRef = useRef<(() => void) | null>(null);
@@ -50,9 +52,9 @@ export default function App() {
     <>
       <div className="flex h-screen overflow-hidden">
         {page === "workspace" ? (
-          <WorkspacePage ref={workspaceRef} onOpenSettings={openSettings} />
+          <WorkspacePage ref={workspaceRef} onOpenSettings={openSettings} onProjectChange={setOpenProject} />
         ) : (
-          <SettingsPage section={settingsSection} onBack={() => setPage("workspace")} />
+          <SettingsPage section={settingsSection} onBack={() => setPage("workspace")} project={openProject} />
         )}
       </div>
       {splash && <Splash onDone={hideSplash} />}

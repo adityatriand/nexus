@@ -53,6 +53,9 @@ pub struct Config {
     pub project_verify: HashMap<String, String>,
     #[serde(default = "default_privacy_guard")]
     pub privacy_guard: bool,
+    // per-project override of privacy_guard, keyed by canonical project root
+    #[serde(default)]
+    pub project_privacy: HashMap<String, bool>,
 }
 
 fn default_privacy_guard() -> bool {
@@ -81,6 +84,21 @@ pub struct Permissions {
 #[derive(Serialize)]
 pub struct PrivacySettings {
     pub guard: bool,
+    /// override for the open project (None = follows `guard`)
+    pub project: Option<bool>,
+    /// what is enforced right now
+    pub effective: bool,
+}
+
+impl Config {
+    pub fn privacy_for(&self, root: Option<&str>) -> PrivacySettings {
+        let project = root.and_then(|r| self.project_privacy.get(r).copied());
+        PrivacySettings {
+            guard: self.privacy_guard,
+            project,
+            effective: project.unwrap_or(self.privacy_guard),
+        }
+    }
 }
 
 pub fn default_providers() -> Vec<ProviderConfig> {
@@ -273,6 +291,7 @@ pub fn default_config() -> Config {
         project_context: HashMap::new(),
         project_verify: HashMap::new(),
         privacy_guard: true,
+        project_privacy: HashMap::new(),
     }
 }
 
@@ -632,6 +651,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_privacy_overrides_global() {
+        let mut c = default_config();
+        assert!(c.privacy_for(Some("/p")).effective);
+        c.project_privacy.insert("/p".into(), false);
+        let s = c.privacy_for(Some("/p"));
+        assert_eq!(
+            (s.guard, s.project, s.effective),
+            (true, Some(false), false)
+        );
+        assert!(c.privacy_for(Some("/other")).effective);
+        assert!(c.privacy_for(None).effective);
+    }
+
+    #[test]
     fn v1_config_gets_default_vision_models_once() {
         let dir = std::env::temp_dir().join(format!("nexus-v1-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -787,6 +820,7 @@ mod tests {
                 project_context: HashMap::new(),
                 project_verify: HashMap::new(),
                 privacy_guard: true,
+                project_privacy: HashMap::new(),
             },
         )
         .unwrap();

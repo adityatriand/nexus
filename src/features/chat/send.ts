@@ -1,6 +1,7 @@
 // The fallback loop: picks a provider, builds that provider's body, streams a chat, and walks the chain on failure.
 import { parseToolBlock } from "@/features/agent/textProtocol";
 import { accumulate, EMPTY_STATE, finish } from "@/features/agent/toolCalls";
+import { humanizeProviderError } from "@/features/chat/providerError";
 import { deltaText } from "@/features/providers/deltaText";
 import { classify, pick, recordFallback, recordResult, recordSend, type Usage } from "@/features/router/router";
 import type { ChatBody, ChatBodyMessage, ContentPart, ProviderView } from "@/lib/tauri";
@@ -57,7 +58,8 @@ export async function sendWithFallback(opts: {
   exclude?: Set<string>;
   buildBody: (provider: ProviderView) => ChatBody;
   onText: (delta: string) => void;
-  onSwitch: (sw: { from: string; reason: string }) => void;
+  onSwitch: (sw: { from: string; reason: string; to: string }) => void;
+  onAttempt?: (provider: ProviderView) => void;
   onUsage: (usage: Usage) => void;
   isCancelled: () => boolean;
 }): Promise<SendResult> {
@@ -82,6 +84,7 @@ export async function sendWithFallback(opts: {
     const choice = pick(providers, usage, now, { invalid, tried, pinned, needsVision: opts.needsVision, privacyGuard: opts.privacyGuard });
     if (choice.provider === null) return { ok: false, cancelled: false, until: choice.until };
     const provider = choice.provider;
+    opts.onAttempt?.(provider);
 
     await saveUsage(recordSend(usage, provider.id, now));
 
@@ -153,8 +156,10 @@ export async function sendWithFallback(opts: {
     if (outcome === "fallback_invalid") invalid.add(provider.id);
     tried.add(provider.id);
 
-    const reason = (res.error ?? `HTTP ${res.status}`).slice(0, 120);
+    const reason = humanizeProviderError(res.status, res.error);
     await logAttempt(false);
-    onSwitch({ from: provider.name, reason });
+    // the next provider isn't picked for real until the loop goes round again; peek at it now so the note can name it
+    const next = pick(providers, usage, Date.now(), { invalid, tried, pinned, needsVision: opts.needsVision, privacyGuard: opts.privacyGuard });
+    onSwitch({ from: provider.name, reason, to: next.provider?.name ?? "no other provider" });
   }
 }
