@@ -64,6 +64,13 @@
   * {
     @apply border-border outline-ring/50;
   }
+  /* the window itself never scrolls; panels scroll inside their own boxes */
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
   body {
     @apply bg-background text-foreground font-sans antialiased;
   }

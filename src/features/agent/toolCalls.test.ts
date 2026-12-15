@@ -37,3 +37,10 @@ describe("missing ids", () => {
     expect(finish(s)[0].id).not.toBe("");
   });
 });
+
+describe("gemini thought signature", () => {
+  it("keeps the signature Gemini streams with a tool call", () => {
+    const s = accumulate(EMPTY_STATE, { choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "read_file", arguments: "{}" }, extra_content: { google: { thought_signature: "SIG" } } }] } }] });
+    expect(finish(s)[0].signature).toBe("SIG");
+  });
+});

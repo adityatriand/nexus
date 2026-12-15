@@ -24,8 +24,9 @@ export type LoopResult = (
   | { status: "step_limit" }
 ) & { editsApplied: boolean; files: TurnFile[]; commands: TurnCommand[] };
 
-export function noProviderMessage(until: number | null): string {
-  if (until === null) return "Add a key in Providers";
+export function noProviderMessage(until: number | null, anyKey = false): string {
+  // every keyed provider just failed (rate limits, errors): don't send the user off to add keys
+  if (until === null) return anyKey ? "All providers are busy right now (rate limits or errors). Try again in a minute." : "Add a key in Providers";
   const d = new Date(until);
   return `No provider available until ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
@@ -348,6 +349,10 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
   return text;
 }
 
+function isGemini(p: ProviderView): boolean {
+  return p.base_url.includes("generativelanguage.googleapis.com");
+}
+
 export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
   const planMode = opts.planMode ?? false;
@@ -380,7 +385,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     if (provider.native_tools) {
       const full: SendMessage[] = [{ role: "system", content: baseSystem }, ...apiMessages];
       return {
-        messages: toWireMessages(compact(full, budget, tools)),
+        messages: toWireMessages(compact(full, budget, tools), { gemini: isGemini(provider) }),
         max_tokens: MAX_TOKENS,
         ...(model ? { model } : {}),
         ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
@@ -452,7 +457,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
           ? NO_VISION_MESSAGE
           : onlyPrivacyBlocked(opts.providers, opts.privacyGuard)
             ? PRIVACY_BLOCKED_MESSAGE
-            : noProviderMessage(result.until);
+            : noProviderMessage(result.until, opts.providers.some((p) => p.has_key && p.enabled));
       patchMessage(dispatch, assistantId, { error });
       await opts.onPersist();
       return result.cancelled

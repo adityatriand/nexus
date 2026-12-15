@@ -50,7 +50,7 @@ export default function App() {
 
   return (
     <>
-      <div className="flex h-screen overflow-hidden">
+      <div className="flex h-full overflow-hidden">
         {page === "workspace" ? (
           <WorkspacePage ref={workspaceRef} onOpenSettings={openSettings} onProjectChange={setOpenProject} />
         ) : (

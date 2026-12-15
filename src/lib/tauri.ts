@@ -59,7 +59,8 @@ export function privacyProjectSet(guard: boolean | null): Promise<PrivacySetting
 
 export type LlmEvent = { event: "chunk"; data: { data: unknown } } | { event: "done" };
 
-export type OpenAiToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+// extra_content.google.thought_signature: Gemini 3 needs it echoed back on earlier tool calls
+export type OpenAiToolCall = { id: string; type: "function"; function: { name: string; arguments: string }; extra_content?: { google: { thought_signature: string } } };
 
 export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
 
@@ -165,7 +166,7 @@ export type ChatMessage = {
   switches?: { from: string; reason: string; to?: string }[];
   ttft_ms?: number;
   created_at: number;
-  tool_calls?: { id: string; name: string; args: string }[];
+  tool_calls?: { id: string; name: string; args: string; signature?: string }[];
   tool_call_id?: string;
   tool?: ToolCard;
   // true for a plan-mode final answer, so it can show Approve plan / Edit plan

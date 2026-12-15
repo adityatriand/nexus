@@ -1,7 +1,7 @@
 // Pure accumulator for streamed OpenAI-style tool_calls deltas (no React, no Tauri).
-export type ToolCallDelta = { index: number; id?: string; function?: { name?: string; arguments?: string } };
+export type ToolCallDelta = { index: number; id?: string; function?: { name?: string; arguments?: string }; extra_content?: { google?: { thought_signature?: string } } };
 
-type Entry = { index: number; id: string; name: string; args: string };
+type Entry = { index: number; id: string; name: string; args: string; signature?: string };
 
 export type ToolCallState = Entry[];
 
@@ -31,13 +31,15 @@ export function accumulate(state: ToolCallState, chunk: unknown): ToolCallState 
     if (d.id) entry.id = d.id;
     if (d.function?.name) entry.name += d.function.name;
     if (d.function?.arguments) entry.args += d.function.arguments;
+    const sig = d.extra_content?.google?.thought_signature;
+    if (sig) entry.signature = sig;
   }
   return next;
 }
 
-export function finish(state: ToolCallState): { id: string; name: string; args: string }[] {
+export function finish(state: ToolCallState): { id: string; name: string; args: string; signature?: string }[] {
   return [...state]
     .sort((a, b) => a.index - b.index)
     // some providers omit ids; an empty id would hide the approval card and wait forever
-    .map(({ id, name, args }) => ({ id: id || `call_${crypto.randomUUID().slice(0, 8)}`, name, args }));
+    .map(({ id, name, args, signature }) => ({ id: id || `call_${crypto.randomUUID().slice(0, 8)}`, name, args, ...(signature ? { signature } : {}) }));
 }

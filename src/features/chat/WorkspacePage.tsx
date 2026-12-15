@@ -429,7 +429,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
           result.status === "cancelled"
             ? { status: "stopped" as const }
             : result.status === "no_provider"
-              ? { status: "failed" as const, reason: noProviderMessage(result.until) }
+              ? { status: "failed" as const, reason: noProviderMessage(result.until, providers.some((p) => p.has_key && p.enabled)) }
               : result.status === "step_limit"
                 ? { status: "failed" as const, reason: "step limit reached" }
                 : { status: "done" as const };
@@ -563,7 +563,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     pick(providers, usage, Date.now(), { invalid: invalidView, tried: new Set(), pinned: state.current.pinned_provider, privacyGuard: privacy.effective });
 
   return (
-    <div className="flex h-full w-full">
+    <div className="flex h-full min-h-0 w-full overflow-hidden">
       <aside className="hidden shrink-0 border-r border-border bg-card lg:block lg:w-60">
         <Sidebar
           sessions={state.sessions}
@@ -614,7 +614,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
 
       <ImportChatDialog open={importOpen} onOpenChange={setImportOpen} onContinue={handleImportContinue} />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div data-tauri-drag-region className="flex h-9 shrink-0 items-center gap-1 px-1">
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Show sessions" className="lg:hidden" onClick={() => setSidebarOpen(true)}>
             <PanelLeft />
@@ -671,7 +671,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
                     </Button>
                   </div>
                 ))}
-            <div className="relative flex-1">
+            <div className="relative min-h-0 flex-1">
               <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto">
                 <div className="mx-auto w-full max-w-3xl px-4">
                   <MessageList

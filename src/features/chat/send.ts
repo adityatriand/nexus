@@ -17,7 +17,7 @@ export type SendMessage = {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
   images?: string[];
-  tool_calls?: { id: string; name: string; args: string }[];
+  tool_calls?: { id: string; name: string; args: string; signature?: string }[];
   tool_call_id?: string;
 };
 
@@ -36,12 +36,23 @@ function wireContent(m: SendMessage): string | ContentPart[] {
 }
 
 // Wire-format a stored (native-shape) message list for llm_chat, regardless of which mode built it.
-export function toWireMessages(messages: SendMessage[]): ChatBodyMessage[] {
+// Gemini 3 rejects earlier tool calls without a thought_signature (400); calls made by other providers get
+// Google's documented placeholder so a conversation can fall back to Gemini mid-task.
+const GEMINI_PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator";
+
+export function toWireMessages(messages: SendMessage[], opts: { gemini?: boolean } = {}): ChatBodyMessage[] {
   return messages.map((m) => ({
     role: m.role,
     content: wireContent(m),
     ...("tool_calls" in m && m.tool_calls
-      ? { tool_calls: m.tool_calls.map((tc) => ({ id: tc.id, type: "function" as const, function: { name: tc.name, arguments: tc.args } })) }
+      ? {
+          tool_calls: m.tool_calls.map((tc) => ({
+            id: tc.id,
+            type: "function" as const,
+            function: { name: tc.name, arguments: tc.args },
+            ...(opts.gemini ? { extra_content: { google: { thought_signature: tc.signature ?? GEMINI_PLACEHOLDER_SIGNATURE } } } : {}),
+          })),
+        }
       : {}),
     ...("tool_call_id" in m && m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
   }));
