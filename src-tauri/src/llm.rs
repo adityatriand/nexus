@@ -1,5 +1,6 @@
 use crate::config::ProviderConfig;
 use futures_util::StreamExt;
+use regex::Regex;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -174,6 +175,24 @@ pub struct ChatResult {
     pub status: u16,
     pub retry_after_s: Option<u64>,
     pub error: Option<String>,
+    pub redacted: u32,
+}
+
+/// Blocks a request before it's sent when the guard is on and the provider may train on it.
+pub fn privacy_block(guard: bool, provider: &ProviderConfig) -> Option<ChatResult> {
+    if guard && provider.trains_on_data {
+        Some(ChatResult {
+            status: 451,
+            retry_after_s: None,
+            error: Some(format!(
+                "Privacy guard: {} may train on your data",
+                provider.name
+            )),
+            redacted: 0,
+        })
+    } else {
+        None
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -210,6 +229,7 @@ pub fn parse_sse_line(line: &str) -> SseLine {
 pub async fn chat_stream(
     provider: ProviderConfig,
     mut body: serde_json::Value,
+    extra_keys: Vec<String>,
     cancel: Arc<AtomicBool>,
     on_event: tauri::ipc::Channel<LlmEvent>,
 ) -> ChatResult {
@@ -218,6 +238,7 @@ pub async fn chat_stream(
             status: 0,
             retry_after_s: None,
             error: Some(format!("No API key for {}", provider.name)),
+            redacted: 0,
         };
     }
     let base = match resolve_base_url(&provider.base_url, &provider.account_id) {
@@ -227,6 +248,7 @@ pub async fn chat_stream(
                 status: 0,
                 retry_after_s: None,
                 error: Some(e),
+                redacted: 0,
             };
         }
     };
@@ -236,6 +258,8 @@ pub async fn chat_stream(
         obj.entry("model")
             .or_insert_with(|| serde_json::Value::String(provider.model.clone()));
     }
+    // no secret leaves this process, so redact before the request is even built
+    let redacted = redact_messages(&mut body, &extra_keys);
     let resp = match client()
         .post(&url)
         .bearer_auth(&provider.api_key)
@@ -249,6 +273,7 @@ pub async fn chat_stream(
                 status: 0,
                 retry_after_s: None,
                 error: Some(e.to_string()),
+                redacted,
             };
         }
     };
@@ -270,6 +295,7 @@ pub async fn chat_stream(
             status: status.as_u16(),
             retry_after_s,
             error: Some(text),
+            redacted,
         };
     }
 
@@ -281,6 +307,7 @@ pub async fn chat_stream(
         status,
         retry_after_s: None,
         error,
+        redacted,
     };
 
     loop {
@@ -337,6 +364,174 @@ pub fn take_lines(buf: &mut Vec<u8>) -> Vec<String> {
         lines.push(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
     }
     lines
+}
+
+struct RedactPatterns {
+    pem: Regex,
+    aws: Regex,
+    github: Regex,
+    github_pat: Regex,
+    slack: Regex,
+    openai: Regex,
+    google: Regex,
+    groq: Regex,
+    jwt: Regex,
+    bearer: Regex,
+    uri_cred: Regex,
+    kv_quoted: Regex,
+    kv_unquoted: Regex,
+}
+
+static PATTERNS: OnceLock<RedactPatterns> = OnceLock::new();
+
+fn patterns() -> &'static RedactPatterns {
+    PATTERNS.get_or_init(|| RedactPatterns {
+        pem: Regex::new(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
+            .unwrap(),
+        aws: Regex::new(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b").unwrap(),
+        github: Regex::new(r"gh[pousr]_[A-Za-z0-9]{36,}").unwrap(),
+        github_pat: Regex::new(r"github_pat_[A-Za-z0-9_]{40,}").unwrap(),
+        slack: Regex::new(r"xox[abprs]-[A-Za-z0-9-]{10,}").unwrap(),
+        openai: Regex::new(r"sk-[A-Za-z0-9_-]{20,}").unwrap(),
+        google: Regex::new(r"AIza[0-9A-Za-z_-]{35}").unwrap(),
+        groq: Regex::new(r"gsk_[A-Za-z0-9]{20,}").unwrap(),
+        jwt: Regex::new(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}").unwrap(),
+        bearer: Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{20,}").unwrap(),
+        uri_cred: Regex::new(r"([A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]+:)([^\s@]+)(@)").unwrap(),
+        kv_quoted: Regex::new(
+            r#"(?i)\b(password|passwd|pwd|secret|client_secret|api_key|apikey|access_token|auth_token|private_key)\b(\s*[:=]\s*)(?:"[^"]{6,}"|'[^']{6,}')"#,
+        )
+        .unwrap(),
+        kv_unquoted: Regex::new(
+            r"(?i)\b(password|passwd|pwd|secret|client_secret|api_key|apikey|access_token|auth_token|private_key)\b(\s*[:=]\s*)[A-Za-z0-9_\-+/=]{12,}",
+        )
+        .unwrap(),
+    })
+}
+
+/// Replaces every whole match of `re` with `[REDACTED:<kind>]`; returns how many matches were found.
+fn apply_full(text: &mut String, re: &Regex, kind: &str) -> u32 {
+    let n = re.find_iter(text).count() as u32;
+    if n > 0 {
+        let repl = format!("[REDACTED:{kind}]");
+        *text = re.replace_all(text, repl.as_str()).into_owned();
+    }
+    n
+}
+
+/// Keeps the matched key + separator, drops only the secret value.
+fn apply_kv(text: &mut String, re: &Regex) -> u32 {
+    let mut n = 0u32;
+    let replaced = re.replace_all(text, |caps: &regex::Captures| {
+        n += 1;
+        format!("{}{}[REDACTED:secret-assignment]", &caps[1], &caps[2])
+    });
+    if n > 0 {
+        *text = replaced.into_owned();
+    }
+    n
+}
+
+/// `scheme://user:PASSWORD@host` -> `scheme://user:[REDACTED:uri-password]@host`.
+fn apply_uri(text: &mut String) -> u32 {
+    let mut n = 0u32;
+    let replaced = patterns()
+        .uri_cred
+        .replace_all(text, |caps: &regex::Captures| {
+            n += 1;
+            format!("{}[REDACTED:uri-password]{}", &caps[1], &caps[3])
+        });
+    if n > 0 {
+        *text = replaced.into_owned();
+    }
+    n
+}
+
+/// Replaces leaked secrets with `[REDACTED:<kind>]` before any request body leaves the app.
+/// `extra` (each configured provider's own api_key, exact match) is replaced first.
+pub fn redact(text: &str, extra: &[String]) -> (String, u32) {
+    let mut out = text.to_string();
+    let mut count = 0u32;
+
+    for key in extra {
+        if key.len() < 8 {
+            continue;
+        }
+        let n = out.matches(key.as_str()).count() as u32;
+        if n > 0 {
+            out = out.replace(key.as_str(), "[REDACTED:provider-key]");
+            count += n;
+        }
+    }
+
+    let p = patterns();
+    count += apply_full(&mut out, &p.pem, "pem");
+    count += apply_full(&mut out, &p.aws, "aws-key");
+    count += apply_full(&mut out, &p.github, "github-token");
+    count += apply_full(&mut out, &p.github_pat, "github-token");
+    count += apply_full(&mut out, &p.slack, "slack-token");
+    count += apply_full(&mut out, &p.openai, "api-key");
+    count += apply_full(&mut out, &p.google, "google-key");
+    count += apply_full(&mut out, &p.groq, "groq-key");
+    count += apply_full(&mut out, &p.jwt, "jwt");
+    count += apply_full(&mut out, &p.bearer, "bearer");
+    count += apply_uri(&mut out);
+    count += apply_kv(&mut out, &patterns().kv_quoted);
+    count += apply_kv(&mut out, &patterns().kv_unquoted);
+
+    (out, count)
+}
+
+/// Redacts every message `content` string/part text and every tool-call argument; tool results
+/// travel back as a `content` string too, so they're covered by the same pass.
+fn redact_messages(body: &mut serde_json::Value, extra: &[String]) -> u32 {
+    let mut count = 0u32;
+    let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else {
+        return 0;
+    };
+    for message in messages.iter_mut() {
+        let Some(obj) = message.as_object_mut() else {
+            continue;
+        };
+        if let Some(content) = obj.get_mut("content") {
+            match content {
+                serde_json::Value::String(s) => {
+                    let (redacted, n) = redact(s, extra);
+                    *s = redacted;
+                    count += n;
+                }
+                serde_json::Value::Array(parts) => {
+                    for part in parts.iter_mut() {
+                        let Some(part_obj) = part.as_object_mut() else {
+                            continue;
+                        };
+                        if part_obj.get("type").and_then(|t| t.as_str()) != Some("text") {
+                            continue; // leave image data URLs alone
+                        }
+                        if let Some(serde_json::Value::String(s)) = part_obj.get_mut("text") {
+                            let (redacted, n) = redact(s, extra);
+                            *s = redacted;
+                            count += n;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(tool_calls) = obj.get_mut("tool_calls").and_then(|t| t.as_array_mut()) {
+            for tc in tool_calls.iter_mut() {
+                let Some(args) = tc.get_mut("function").and_then(|f| f.get_mut("arguments")) else {
+                    continue;
+                };
+                if let serde_json::Value::String(s) = args {
+                    let (redacted, n) = redact(s, extra);
+                    *s = redacted;
+                    count += n;
+                }
+            }
+        }
+    }
+    count
 }
 
 #[cfg(test)]
@@ -427,6 +622,167 @@ mod tests {
             "openai/gpt-oss-120b"
         );
     }
+
+    #[test]
+    fn redact_pem_block_multiline() {
+        let pem = "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\nmore lines here\n-----END RSA PRIVATE KEY-----\nafter";
+        let (out, n) = redact(pem, &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:pem]"));
+        assert!(!out.contains("MIIBOgIBAAJBAK"));
+        assert!(out.starts_with("before\n") && out.ends_with("\nafter"));
+    }
+
+    #[test]
+    fn redact_aws_access_key() {
+        let (out, n) = redact("id=AKIAIOSFODNN7EXAMPLE", &[]);
+        assert_eq!(n, 1);
+        assert_eq!(out, "id=[REDACTED:aws-key]");
+    }
+
+    #[test]
+    fn redact_github_tokens() {
+        let (out, n) = redact("ghp_0123456789012345678901234567890123456789", &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:github-token]"));
+
+        let (out, n) = redact(
+            "github_pat_0123456789012345678901234567890123456789012",
+            &[],
+        );
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:github-token]"));
+    }
+
+    #[test]
+    fn redact_slack_token() {
+        let (out, n) = redact("xoxb-01234567890-abcdefghijk", &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:slack-token]"));
+    }
+
+    #[test]
+    fn redact_openai_style_key() {
+        let (out, n) = redact("sk-abcdefghijklmnopqrstuvwxyz0123", &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:api-key]"));
+    }
+
+    #[test]
+    fn redact_google_key() {
+        let (out, n) = redact("AIzaSyA0123456789abcdefghijklmnopqrstuv", &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:google-key]"));
+    }
+
+    #[test]
+    fn redact_groq_key() {
+        let (out, n) = redact("gsk_0123456789abcdefghijklmnop", &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:groq-key]"));
+    }
+
+    #[test]
+    fn redact_jwt() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dQw4w9WgXcQ_fakefakefake";
+        let (out, n) = redact(jwt, &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:jwt]"));
+    }
+
+    #[test]
+    fn redact_bearer_header() {
+        let (out, n) = redact(
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345",
+            &[],
+        );
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:bearer]"));
+        assert!(out.starts_with("Authorization: "));
+    }
+
+    #[test]
+    fn redact_uri_credentials_keeps_user_and_host() {
+        let (out, n) = redact("postgres://dbuser:P4ssw0rd!@db.internal:5432/app", &[]);
+        assert_eq!(n, 1);
+        assert_eq!(
+            out,
+            "postgres://dbuser:[REDACTED:uri-password]@db.internal:5432/app"
+        );
+    }
+
+    #[test]
+    fn redact_key_value_assignments_quoted_and_unquoted() {
+        let (out, n) = redact(r#"password: "abcdef123456""#, &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("password: [REDACTED:secret-assignment]"));
+
+        let (out, n) = redact("api_key=abcdefghijklmnop", &[]);
+        assert_eq!(n, 1);
+        assert!(out.contains("api_key=[REDACTED:secret-assignment]"));
+    }
+
+    #[test]
+    fn redact_does_not_flag_dotted_or_env_lookup_values() {
+        let (out, n) = redact("password: req.body.password", &[]);
+        assert_eq!(n, 0);
+        assert_eq!(out, "password: req.body.password");
+
+        let (out, n) = redact("apiKey = process.env.API_KEY", &[]);
+        assert_eq!(n, 0);
+        assert_eq!(out, "apiKey = process.env.API_KEY");
+    }
+
+    #[test]
+    fn redact_provider_key_exact_match() {
+        let extra = vec!["myownsecretkey123".to_string()];
+        let (out, n) = redact("the key is myownsecretkey123 right there", &extra);
+        assert_eq!(n, 1);
+        assert!(out.contains("[REDACTED:provider-key]"));
+        assert!(!out.contains("myownsecretkey123"));
+    }
+
+    #[test]
+    fn redact_messages_counts_across_messages_and_parts() {
+        let mut body = serde_json::json!({
+            "messages": [
+                { "role": "user", "content": "key=AKIAIOSFODNN7EXAMPLE" },
+                { "role": "user", "content": [
+                    { "type": "text", "text": "sk-abcdefghijklmnopqrstuvwxyz0123" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AKIAIOSFODNN7EXAMPLE" } }
+                ] },
+                { "role": "assistant", "tool_calls": [
+                    { "id": "1", "type": "function", "function": { "name": "run", "arguments": "gsk_0123456789abcdefghijklmnop" } }
+                ] },
+                { "role": "tool", "tool_call_id": "1", "content": "xoxb-01234567890-abcdefghijk" }
+            ]
+        });
+        let n = redact_messages(&mut body, &[]);
+        assert_eq!(n, 4);
+        assert_eq!(body["messages"][0]["content"], "key=[REDACTED:aws-key]");
+        assert!(
+            !body
+                .to_string()
+                .contains("sk-abcdefghijklmnopqrstuvwxyz0123")
+        );
+        assert!(!body.to_string().contains("gsk_0123456789abcdefghijklmnop"));
+        assert!(!body.to_string().contains("xoxb-01234567890-abcdefghijk"));
+        // the image data URL must survive untouched
+        assert!(
+            body.to_string()
+                .contains("data:image/png;base64,AKIAIOSFODNN7EXAMPLE")
+        );
+    }
+
+    #[test]
+    fn privacy_block_blocks_only_when_guard_on_and_provider_trains() {
+        let mut p = crate::config::default_config().providers[0].clone();
+        p.trains_on_data = true;
+        assert!(privacy_block(true, &p).is_some());
+        assert!(privacy_block(false, &p).is_none());
+        p.trains_on_data = false;
+        assert!(privacy_block(true, &p).is_none());
+    }
 }
 
 // Live check against real providers (PLAN 1.6). Opt-in: NEXUS_ENV=/path/to/.env cargo test live_providers -- --ignored --nocapture
@@ -475,7 +831,14 @@ mod live {
             });
             let body = serde_json::json!({ "messages": [{ "role": "user", "content": "Count from 1 to 5 — one per line." }], "max_tokens": 200 });
             let started = std::time::Instant::now();
-            let r = chat_stream(p.clone(), body, Arc::new(AtomicBool::new(false)), channel).await;
+            let r = chat_stream(
+                p.clone(),
+                body,
+                Vec::new(),
+                Arc::new(AtomicBool::new(false)),
+                channel,
+            )
+            .await;
             println!(
                 "{:<10} test {} {} {}ms | models {} | stream {} chunks={} {}ms {}",
                 p.id,

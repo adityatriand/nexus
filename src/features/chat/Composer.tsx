@@ -1,8 +1,10 @@
-import { useId, useState } from "react";
+import { forwardRef, useId, useImperativeHandle, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { estimateTokens } from "@/features/agent/compact";
 import { dataUrlBytes, MAX_ENCODED_BYTES, MAX_IMAGES, outputFormat, targetSize } from "@/features/chat/imageAttach";
@@ -27,7 +29,11 @@ type Props = {
   onPinChange: (providerId: string | null) => void;
   onSend: (content: string, display?: string, images?: string[]) => void;
   onStop: () => void;
+  planMode: boolean;
+  onPlanModeChange: (on: boolean) => void;
 };
+
+export type ComposerHandle = { setText: (text: string) => void; focus: () => void };
 
 // Draws the image onto a canvas so the longest side is within the model's limit, then re-encodes it.
 async function downscaleImage(file: File): Promise<string> {
@@ -88,20 +94,25 @@ function formatK(n: number): string {
   return `${(n / 1000).toFixed(1)}k`;
 }
 
-export function Composer({
-  disabled,
-  sending,
-  projectRoot,
-  skills,
-  messages,
-  providers,
-  usage,
-  invalid,
-  pinnedProvider,
-  onPinChange,
-  onSend,
-  onStop,
-}: Props) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
+  {
+    disabled,
+    sending,
+    projectRoot,
+    skills,
+    messages,
+    providers,
+    usage,
+    invalid,
+    pinnedProvider,
+    onPinChange,
+    onSend,
+    onStop,
+    planMode,
+    onPlanModeChange,
+  },
+  ref,
+) {
   const [text, setText] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -111,6 +122,19 @@ export function Composer({
   const [images, setImages] = useState<string[]>([]);
   const [imageError, setImageError] = useState("");
   const menuId = useId();
+  const planModeId = useId();
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      setText: (t: string) => {
+        setText(t);
+        setCursorPos(t.length);
+      },
+      focus: () => document.getElementById("composer")?.focus(),
+    }),
+    [],
+  );
 
   const prefix = slashPrefix(text, cursorPos);
   const menuItems = dismissed || prefix === null ? [] : filterItems(skills, prefix);
@@ -327,6 +351,12 @@ export function Composer({
             options={modelOptions}
             placeholder="Auto (router)"
           />
+          <div className="flex items-center gap-1.5">
+            <Switch id={planModeId} size="sm" checked={planMode} onCheckedChange={onPlanModeChange} />
+            <Label htmlFor={planModeId} className="text-xs text-muted-foreground">
+              Plan first
+            </Label>
+          </div>
           <span className="text-xs text-muted-foreground">{`Context ${formatK(usedTokens)} / ${formatK(contextTokens)}`}</span>
           {sending ? (
             <Button
@@ -355,4 +385,4 @@ export function Composer({
       </div>
     </div>
   );
-}
+});

@@ -91,6 +91,7 @@ pub struct ProjectInfo {
     pub repo_map: String,
     pub rules: Option<String>,
     pub context: Vec<ContextFolder>,
+    pub suggested_context: Vec<String>,
 }
 
 pub fn project_open(path: &str) -> Result<ProjectInfo, String> {
@@ -109,7 +110,49 @@ pub fn project_open(path: &str) -> Result<ProjectInfo, String> {
         root: root.to_string_lossy().to_string(),
         name,
         context: Vec::new(),
+        suggested_context: Vec::new(),
     })
+}
+
+/// Team docs for this repo at `<ancestor>/others/docs/grill-me/<project dir name>/`, up to 6 ancestors up;
+/// the branch subfolder comes from `.git/HEAD`, else the first existing of uat/staging/master.
+pub fn suggested_context(root: &Path) -> Vec<String> {
+    let Some(name) = root.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let mut ancestor = root.parent();
+    for _ in 0..6 {
+        let Some(dir) = ancestor else { break };
+        let base = dir.join("others/docs/grill-me").join(name);
+        if base.is_dir() {
+            let branch =
+                git_branch(root).map(|b| if b == "main" { "master".to_string() } else { b });
+            let order: Vec<String> = match branch {
+                Some(b) if base.join(&b).is_dir() => vec![b],
+                _ => vec![
+                    "uat".to_string(),
+                    "staging".to_string(),
+                    "master".to_string(),
+                ],
+            };
+            for candidate in order {
+                let folder = base.join(&candidate);
+                if let Ok(canon) = folder.canonicalize() {
+                    return vec![canon.to_string_lossy().to_string()];
+                }
+            }
+            return Vec::new();
+        }
+        ancestor = dir.parent();
+    }
+    Vec::new()
+}
+
+fn git_branch(root: &Path) -> Option<String> {
+    let head = fs::read_to_string(root.join(".git").join("HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(|b| b.to_string())
 }
 
 #[derive(Serialize)]
@@ -235,18 +278,60 @@ pub struct ReadResult {
     pub total_lines: usize,
 }
 
-/// `.env`, `.env.local`, `prod.env`… but not `.env.example` / `.sample` / `.template`.
+/// `.env`, `.env.local`, `prod.env`… (but not `.example` / `.sample` / `.template`), plus keys,
+/// certs and credential files that must never reach a model.
 fn is_secret_file(path: &Path) -> bool {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_lowercase();
+
     let is_env = name == ".env" || name.starts_with(".env.") || name.ends_with(".env");
-    is_env
-        && ![".example", ".sample", ".template"]
+    if is_env {
+        return ![".example", ".sample", ".template"]
             .iter()
-            .any(|s| name.ends_with(s))
+            .any(|s| name.ends_with(s));
+    }
+
+    let secret_ext = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
+        .iter()
+        .any(|s| name.ends_with(s));
+    if secret_ext {
+        return true;
+    }
+
+    // ssh private keys, but not their public half
+    let ssh_key = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+        .iter()
+        .any(|p| name.starts_with(p));
+    if ssh_key && !name.ends_with(".pub") {
+        return true;
+    }
+
+    if (name.starts_with("credentials") || name.contains("service-account"))
+        && name.ends_with(".json")
+    {
+        return true;
+    }
+
+    let exact = [
+        ".npmrc",
+        ".pypirc",
+        ".netrc",
+        ".git-credentials",
+        ".htpasswd",
+        "kubeconfig",
+        "secrets.yml",
+        "secrets.yaml",
+        "secret.yml",
+        "secret.yaml",
+    ];
+    if exact.contains(&name.as_str()) {
+        return true;
+    }
+
+    name.contains(".tfstate")
 }
 
 pub fn read(
@@ -258,7 +343,10 @@ pub fn read(
 ) -> Result<ReadResult, String> {
     let (real, _) = resolve_with_context(root, context, path)?;
     if is_secret_file(&real) {
-        return Err("refused: .env files hold secrets and are never sent to a model".to_string());
+        return Err(format!(
+            "refused: {} may hold secrets and is never sent to a model",
+            path
+        ));
     }
     let meta = fs::metadata(&real).map_err(|e| e.to_string())?;
     if meta.len() > MAX_FILE_BYTES {
@@ -367,6 +455,9 @@ fn search_dir(
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
+        if is_secret_file(entry.path()) {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
         if meta.len() > MAX_FILE_BYTES {
             continue;
@@ -440,6 +531,11 @@ pub fn edit_preview(root: &Path, path: &str, old: &str, new: &str) -> Result<Pre
     if old.is_empty() {
         return Err("old_text must not be empty".to_string());
     }
+    if new.contains("[REDACTED:") {
+        return Err(
+            "can't write a redacted placeholder; ask the user for the real value".to_string(),
+        );
+    }
     let real = resolve(root, path)?;
     if !real.is_file() {
         return Err(format!("{} not found", path));
@@ -475,6 +571,11 @@ pub fn edit_preview(root: &Path, path: &str, old: &str, new: &str) -> Result<Pre
 }
 
 pub fn write_preview(root: &Path, path: &str, content: &str) -> Result<Preview, String> {
+    if content.contains("[REDACTED:") {
+        return Err(
+            "can't write a redacted placeholder; ask the user for the real value".to_string(),
+        );
+    }
     let real = resolve(root, path)?;
     if real.exists() {
         return Err("file exists; use edit_file".to_string());
@@ -487,26 +588,57 @@ pub fn write_preview(root: &Path, path: &str, content: &str) -> Result<Preview, 
     })
 }
 
-pub fn apply(root: &Path, path: &str, content: &str, expected_hash: &str) -> Result<(), String> {
+/// Resolves `path` and checks `expected_hash` against the current content, without writing yet.
+/// Returns the resolved path, the current content (used as a checkpoint's "before"), and whether the file existed.
+pub fn apply_prepare(
+    root: &Path,
+    path: &str,
+    expected_hash: &str,
+) -> Result<(PathBuf, String, bool), String> {
     let real = resolve(root, path)?;
     // only a missing file counts as empty; an unreadable or binary file must not match sha("") and get overwritten
-    let current = match fs::read_to_string(&real) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let (current, existed) = match fs::read_to_string(&real) {
+        Ok(t) => (t, true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
         Err(e) => return Err(e.to_string()),
     };
     if sha(&current) != expected_hash {
         return Err("file changed since the preview; preview again".to_string());
     }
+    Ok((real, current, existed))
+}
+
+pub fn write_checked(real: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = real.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&real, content).map_err(|e| e.to_string())
+    fs::write(real, content).map_err(|e| e.to_string())
+}
+
+/// `path` must end with ".md" and its parent dir must already exist; `content` comes from the save dialog.
+pub fn export_markdown(path: &Path, content: &str) -> Result<(), String> {
+    let name = path.to_string_lossy().to_lowercase();
+    if !name.ends_with(".md") {
+        return Err("path must end with .md".to_string());
+    }
+    if content.len() > 5 * 1024 * 1024 {
+        return Err("content too large".to_string());
+    }
+    match path.parent() {
+        Some(parent) if parent.is_dir() => fs::write(path, content).map_err(|e| e.to_string()),
+        _ => Err("parent directory does not exist".to_string()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // apply_prepare + write_checked in one call, the same path fs_apply's command uses
+    fn apply(root: &Path, path: &str, content: &str, expected_hash: &str) -> Result<(), String> {
+        let (real, _, _) = apply_prepare(root, path, expected_hash)?;
+        write_checked(&real, content)
+    }
 
     #[test]
     fn secret_files_refused_examples_allowed() {
@@ -515,6 +647,48 @@ mod tests {
         assert!(is_secret_file(Path::new("/p/.llm.env")));
         assert!(!is_secret_file(Path::new("/p/.env.example")));
         assert!(!is_secret_file(Path::new("/p/env.ts")));
+        assert!(is_secret_file(Path::new("/p/server.pem")));
+        assert!(is_secret_file(Path::new("/p/id_rsa")));
+        assert!(is_secret_file(Path::new("/p/id_ed25519_backup")));
+        assert!(!is_secret_file(Path::new("/p/id_rsa.pub")));
+        assert!(is_secret_file(Path::new("/p/credentials.json")));
+        assert!(is_secret_file(Path::new("/p/my-service-account.json")));
+        assert!(is_secret_file(Path::new("/p/.npmrc")));
+        assert!(is_secret_file(Path::new("/p/.netrc")));
+        assert!(is_secret_file(Path::new("/p/kubeconfig")));
+        assert!(is_secret_file(Path::new("/p/secrets.yaml")));
+        assert!(is_secret_file(Path::new("/p/terraform.tfstate.backup")));
+        assert!(!is_secret_file(Path::new("/p/config.json")));
+    }
+
+    #[test]
+    fn search_skips_secret_files() {
+        let root = temp_root();
+        fs::write(root.join(".env"), "API_KEY=hello").unwrap();
+        fs::write(root.join("a.txt"), "hello world").unwrap();
+        let hits = search(&root, &[], "hello", None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "a.txt");
+    }
+
+    #[test]
+    fn edit_and_write_preview_reject_redacted_placeholder() {
+        let root = temp_root();
+        fs::write(root.join("f.txt"), "old value").unwrap();
+        let Err(e) = edit_preview(&root, "f.txt", "old value", "[REDACTED:api-key] here") else {
+            panic!("expected error");
+        };
+        assert_eq!(
+            e,
+            "can't write a redacted placeholder; ask the user for the real value"
+        );
+        let Err(e) = write_preview(&root, "new.txt", "[REDACTED:secret-assignment]") else {
+            panic!("expected error");
+        };
+        assert_eq!(
+            e,
+            "can't write a redacted placeholder; ask the user for the real value"
+        );
     }
 
     #[test]
@@ -718,6 +892,50 @@ mod tests {
         assert!(!info.repo_map.contains("ignored.txt"));
         assert!(info.repo_map.contains("… (") && info.repo_map.contains(" more)"));
         assert_eq!(info.rules, Some("# AGENTS.md\nrules".to_string()));
+    }
+
+    #[test]
+    fn suggested_context_picks_branch_from_git_head() {
+        let base = temp_root();
+        let project = base.join("sub").join("proj");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::write(project.join(".git/HEAD"), "ref: refs/heads/staging\n").unwrap();
+        let grill = base.join("others/docs/grill-me/proj/staging");
+        fs::create_dir_all(&grill).unwrap();
+        assert_eq!(
+            suggested_context(&project),
+            vec![grill.canonicalize().unwrap().to_string_lossy().to_string()]
+        );
+    }
+
+    #[test]
+    fn suggested_context_without_git_head_falls_back_to_uat_staging_master() {
+        let base = temp_root();
+        let project = base.join("sub").join("proj2");
+        fs::create_dir_all(&project).unwrap();
+        let grill = base.join("others/docs/grill-me/proj2/staging");
+        fs::create_dir_all(&grill).unwrap();
+        assert_eq!(
+            suggested_context(&project),
+            vec![grill.canonicalize().unwrap().to_string_lossy().to_string()]
+        );
+    }
+
+    #[test]
+    fn suggested_context_empty_when_no_grill_me_folder() {
+        let base = temp_root();
+        let project = base.join("sub").join("proj3");
+        fs::create_dir_all(&project).unwrap();
+        assert!(suggested_context(&project).is_empty());
+    }
+
+    #[test]
+    fn export_markdown_requires_md_extension_and_existing_parent() {
+        let root = temp_root();
+        assert!(export_markdown(&root.join("notes.txt"), "x").is_err());
+        assert!(export_markdown(&root.join("missing/notes.md"), "x").is_err());
+        export_markdown(&root.join("notes.md"), "hello").unwrap();
+        assert_eq!(fs::read_to_string(root.join("notes.md")).unwrap(), "hello");
     }
 
     #[test]

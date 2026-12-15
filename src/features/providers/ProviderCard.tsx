@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, GripVertical } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
@@ -26,6 +26,57 @@ function statusLabel(result: TestResult): { text: string; className: string } {
   if (result.status === 401 || result.status === 403) return { text: "invalid key", className: "text-destructive" };
   if (result.status === 429) return { text: "rate-limited", className: "text-warning" };
   return { text: `HTTP ${result.status}`, className: "text-destructive" };
+}
+
+type RateLimitFieldProps = { id: string; label: string; value: number | null; onSave: (n: number | null) => void };
+
+// Save on blur/Enter; empty clears the limit, anything else must be a positive whole number.
+function RateLimitField({ id, label, value, onSave }: RateLimitFieldProps) {
+  const [text, setText] = useState(value === null ? "" : String(value));
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setText(value === null ? "" : String(value));
+    setError("");
+  }, [value]);
+
+  const commit = () => {
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      setError("");
+      onSave(null);
+      return;
+    }
+    const n = Number(trimmed);
+    if (!Number.isInteger(n) || n <= 0) {
+      setError("Positive whole number");
+      return;
+    }
+    setError("");
+    onSave(n);
+  };
+
+  return (
+    <div className="flex flex-1 flex-col gap-1">
+      <Label htmlFor={id} className="text-xs text-muted-foreground">
+        {label}
+      </Label>
+      <Input
+        id={id}
+        className="h-9 text-sm"
+        inputMode="numeric"
+        placeholder="no limit"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+        aria-invalid={!!error}
+      />
+      {error && <p className="text-xs text-destructive">{error}</p>}
+    </div>
+  );
 }
 
 export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, onDragOver, onDrop, onPatch, onRemove }: Props) {
@@ -170,46 +221,82 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
       </div>
 
       {expanded && (
-        <div className="flex flex-wrap items-start gap-6 border-t border-border pt-3">
-          <Label className="flex cursor-pointer items-center gap-2 text-sm">
-            <Switch checked={provider.enabled} onCheckedChange={(checked) => void onPatch({ enabled: checked })} />
-            Enabled
-          </Label>
-          <div className="flex flex-col gap-1">
-            <Label className="flex cursor-pointer items-center gap-2 text-sm">
-              <Switch checked={provider.native_tools} onCheckedChange={(checked) => void onPatch({ native_tools: checked })} />
-              Native tool calls
-            </Label>
-            <p className="text-xs text-muted-foreground">Off = Nexus uses a text format for this model</p>
+        <div className="flex flex-col gap-4 border-t border-border pt-3.5">
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+            <div className="flex flex-col gap-3">
+              <span className="text-xs font-semibold text-muted-foreground">Behaviour</span>
+              <div className="flex flex-col gap-1">
+                <Label className="flex h-9 cursor-pointer items-center gap-2 text-sm">
+                  <Switch checked={provider.enabled} onCheckedChange={(checked) => void onPatch({ enabled: checked })} />
+                  Enabled
+                </Label>
+                <p className="pl-10 text-xs text-muted-foreground">Include in the fallback chain</p>
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label className="flex h-9 cursor-pointer items-center gap-2 text-sm">
+                  <Switch checked={provider.native_tools} onCheckedChange={(checked) => void onPatch({ native_tools: checked })} />
+                  Native tool calls
+                </Label>
+                <p className="pl-10 text-xs text-muted-foreground">Off = Nexus uses a text format for this model</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              <span className="text-xs font-semibold text-muted-foreground">Models &amp; limits</span>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor={`${provider.id}-vision-model`} className="text-xs text-muted-foreground">
+                  Image model
+                </Label>
+                <Combobox
+                  id={`${provider.id}-vision-model`}
+                  aria-label={`${provider.name} image model`}
+                  className="h-9 w-full"
+                  value={provider.vision_model ?? ""}
+                  onChange={(next) => void onPatch({ vision_model: next || null })}
+                  onOpen={loadModels}
+                  loading={modelsBusy}
+                  allowCustom
+                  options={[{ value: "", label: "None" }, ...models.map((m) => ({ value: m, label: m }))]}
+                  placeholder="None"
+                />
+                <p className="text-xs text-muted-foreground">Used for messages with images</p>
+              </div>
+              <div className="flex gap-2">
+                <RateLimitField
+                  id={`${provider.id}-rpm`}
+                  label="Requests / min"
+                  value={provider.rpm}
+                  onSave={(n) => void onPatch({ rpm: n })}
+                />
+                <RateLimitField id={`${provider.id}-daily`} label="/ day" value={provider.daily} onSave={(n) => void onPatch({ daily: n })} />
+                <RateLimitField
+                  id={`${provider.id}-monthly`}
+                  label="/ month"
+                  value={provider.monthly}
+                  onSave={(n) => void onPatch({ monthly: n })}
+                />
+              </div>
+            </div>
           </div>
-          <div className="flex w-60 flex-col gap-1">
-            <Label htmlFor={`${provider.id}-vision-model`} className="text-xs text-muted-foreground">
-              Image model
-            </Label>
-            <Combobox
-              id={`${provider.id}-vision-model`}
-              aria-label={`${provider.name} image model`}
-              className="h-9 w-full"
-              value={provider.vision_model ?? ""}
-              onChange={(next) => void onPatch({ vision_model: next || null })}
-              onOpen={loadModels}
-              loading={modelsBusy}
-              allowCustom
-              options={[{ value: "", label: "None" }, ...models.map((m) => ({ value: m, label: m }))]}
-              placeholder="None"
-            />
-            <p className="text-xs text-muted-foreground">Used for messages with images</p>
+
+          <div className="flex justify-end gap-2">
+            {provider.has_key && (
+              <Button type="button" variant="outline" size="sm" className="h-9" onClick={clearKey}>
+                Clear key
+              </Button>
+            )}
+            {provider.id.startsWith("custom-") && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-9 text-destructive hover:text-destructive"
+                onClick={() => setConfirmRemove(true)}
+              >
+                Remove
+              </Button>
+            )}
           </div>
-          {provider.has_key && (
-            <Button type="button" variant="outline" size="sm" className="h-9" onClick={clearKey}>
-              Clear key
-            </Button>
-          )}
-          {provider.id.startsWith("custom-") && (
-            <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setConfirmRemove(true)}>
-              Remove
-            </Button>
-          )}
         </div>
       )}
 

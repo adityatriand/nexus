@@ -1,10 +1,15 @@
-import { useState } from "react";
-import { FolderOpen, Import, Plus, Settings as SettingsIcon, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { FolderOpen, Import, MoreHorizontal, Plus, Search, Settings as SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ContextFolders } from "@/features/chat/ContextFolders";
+import { sessionToMarkdown } from "@/features/chat/sessionToMarkdown";
 import { dayKey } from "@/features/router/router";
-import type { ContextFolder, ProjectInfo, SessionSummary } from "@/lib/tauri";
+import type { ContextFolder, ProjectInfo, SessionHit, SessionSummary } from "@/lib/tauri";
+import { exportMarkdown, sessionLoad, sessionsSearch } from "@/lib/tauri";
 
 type Props = {
   sessions: SessionSummary[];
@@ -34,6 +39,8 @@ export function Sidebar({
   onContextChange,
 }: Props) {
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SessionHit[]>([]);
   const now = Date.now();
   const today = dayKey("local", now);
   const yesterday = dayKey("local", now - DAY_MS);
@@ -41,35 +48,77 @@ export function Sidebar({
   const yesterdays = sessions.filter((s) => dayKey("local", s.updated_at) === yesterday);
   const earlier = sessions.filter((s) => s.updated_at < now && dayKey("local", s.updated_at) !== today && dayKey("local", s.updated_at) !== yesterday);
 
+  useEffect(() => {
+    if (!query.trim()) {
+      setResults([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      sessionsSearch(query)
+        .then(setResults)
+        .catch(() => setResults([]));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const handleExport = async (id: string, title: string) => {
+    const session = await sessionLoad(id);
+    const path = await save({ defaultPath: `${title || "New session"}.md`, filters: [{ name: "Markdown", extensions: ["md"] }] });
+    if (!path) return;
+    await exportMarkdown(path, sessionToMarkdown(session));
+  };
+
+  const row = (id: string, title: string, snippet?: string) => (
+    <div key={id} className="group flex items-center gap-1">
+      <button
+        type="button"
+        data-session-button
+        aria-current={id === currentId ? "page" : undefined}
+        onClick={() => onOpen(id)}
+        className={`flex h-auto min-h-9 flex-1 flex-col items-start justify-center gap-0.5 truncate rounded-md px-2 py-1 text-left text-sm ${
+          id === currentId ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/50"
+        }`}
+      >
+        <span className="w-full truncate">{title || "New session"}</span>
+        {snippet && <span className="w-full truncate text-xs text-muted-foreground">{snippet}</span>}
+      </button>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Actions for ${title || "session"}`}
+            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+          >
+            <MoreHorizontal />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-48 p-1">
+          <button
+            type="button"
+            onClick={() => handleExport(id, title)}
+            className="flex h-9 w-full items-center rounded-md px-2 text-left text-sm hover:bg-accent/50"
+          >
+            Export to Markdown
+          </button>
+          <button
+            type="button"
+            onClick={() => setPendingDelete({ id, title, updated_at: now })}
+            className="flex h-9 w-full items-center rounded-md px-2 text-left text-sm text-destructive hover:bg-accent/50"
+          >
+            Delete
+          </button>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+
   const group = (label: string, items: SessionSummary[]) =>
     items.length > 0 && (
       <div className="flex flex-col gap-1">
         <h3 className="px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{label}</h3>
-        {items.map((s) => (
-          <div key={s.id} className="group flex items-center gap-1">
-            <button
-              type="button"
-              data-session-button
-              aria-current={s.id === currentId ? "page" : undefined}
-              onClick={() => onOpen(s.id)}
-              className={`h-9 flex-1 truncate rounded-md px-2 text-left text-sm ${
-                s.id === currentId ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/50"
-              }`}
-            >
-              {s.title || "New session"}
-            </button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Delete ${s.title || "session"}`}
-              className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-              onClick={() => setPendingDelete(s)}
-            >
-              <Trash2 />
-            </Button>
-          </div>
-        ))}
+        {items.map((s) => row(s.id, s.title))}
       </div>
     );
 
@@ -110,10 +159,31 @@ export function Sidebar({
         <Import className="size-4 shrink-0" /> Import chat
       </button>
 
+      <div className="relative px-0.5">
+        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          type="search"
+          aria-label="Search sessions"
+          placeholder="Search sessions"
+          className="h-8 pl-8 text-xs"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+
       <nav aria-label="Sessions" className="flex flex-col gap-3 overflow-y-auto">
-        {group("Today", todays)}
-        {group("Yesterday", yesterdays)}
-        {group("Earlier", earlier)}
+        {query.trim() ? (
+          <div className="flex flex-col gap-1">
+            {results.map((r) => row(r.id, r.title, r.snippet))}
+            {results.length === 0 && <p className="px-2 text-xs text-muted-foreground">No matches.</p>}
+          </div>
+        ) : (
+          <>
+            {group("Today", todays)}
+            {group("Yesterday", yesterdays)}
+            {group("Earlier", earlier)}
+          </>
+        )}
       </nav>
 
       <div className="mt-auto flex flex-col gap-1 border-t border-border pt-3">

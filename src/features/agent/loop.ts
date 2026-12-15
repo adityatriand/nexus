@@ -9,16 +9,16 @@ import { sendWithFallback, SYSTEM_PROMPT, toWireMessages, type SendMessage, type
 import type { Action } from "@/features/chat/store";
 import type { Usage } from "@/features/router/router";
 import type { ChatBody, ChatMessage, ContextFolder, ProjectInfo, ProviderView, SkillMeta, ToolCard } from "@/lib/tauri";
-import { cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet, skillsRead } from "@/lib/tauri";
+import { checkpointList, cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet, skillsRead } from "@/lib/tauri";
 
 export const STEP_LIMIT = 25;
 const MAX_TOKENS = 2048;
 
 export type LoopResult =
-  | { status: "done" }
-  | { status: "cancelled" }
-  | { status: "no_provider"; until: number | null }
-  | { status: "step_limit" };
+  | { status: "done"; editsApplied: boolean }
+  | { status: "cancelled"; editsApplied: boolean }
+  | { status: "no_provider"; until: number | null; editsApplied: boolean }
+  | { status: "step_limit"; editsApplied: boolean };
 
 export function noProviderMessage(until: number | null): string {
   if (until === null) return "Add a key in Providers";
@@ -33,6 +33,10 @@ Use tools to inspect the project before making changes; don't invent paths or be
 edit_file needs an exact, unique old_text, copied from a prior read_file result WITHOUT the line-number prefix.
 Prefer small, targeted edits over rewriting whole files.
 When you are done, answer briefly.`;
+
+export const PLAN_MODE_RULES =
+  "PLAN MODE: investigate with read-only tools, then answer with a short numbered plan of the changes " +
+  "(files + what). Do not edit or run commands.";
 
 // Only names + descriptions go in the prompt; the model loads the full body with use_skill (S-4).
 export function skillsPromptBlock(skills: SkillMeta[]): string {
@@ -53,11 +57,12 @@ export function contextFoldersPromptBlock(context: ContextFolder[]): string {
   return block.length > CONTEXT_SECTION_CAP ? `${block.slice(0, CONTEXT_SECTION_CAP)}\n… (truncated)` : block;
 }
 
-function buildSystemPrompt(project: ProjectInfo, skills: SkillMeta[]): string {
+function buildSystemPrompt(project: ProjectInfo, skills: SkillMeta[], planMode: boolean): string {
   const parts = [AGENT_RULES, `Project: ${project.name}`, `Repo map:\n${project.repo_map}`];
   if (project.rules) parts.push(`Project rules:\n${project.rules}`);
   if (project.context.length > 0) parts.push(contextFoldersPromptBlock(project.context));
   if (skills.length > 0) parts.push(skillsPromptBlock(skills));
+  if (planMode) parts.push(PLAN_MODE_RULES);
   return parts.join("\n\n");
 }
 
@@ -109,6 +114,8 @@ export type RunAgentOpts = {
   skills: SkillMeta[];
   sessionGrants: { editsAllowed: boolean };
   commandAllowlist: string[];
+  sessionId: string;
+  planMode?: boolean;
   onRequestId: (id: string | null) => void;
   onStreamingId: (id: string | null) => void;
   onSwitch: (sw: { from: string; reason: string }) => void;
@@ -116,14 +123,14 @@ export type RunAgentOpts = {
   onActiveProvider: (id: string) => void;
   onAllowlistChange: (list: string[]) => void;
   onPersist: () => Promise<void>;
-  requestApproval: (toolCallId: string) => Promise<ApprovalDecision>;
+  requestApproval: (toolCallId: string, tool: ToolCard) => Promise<ApprovalDecision>;
   isCancelled: () => boolean;
 };
 
 // text-mode providers signal an unparseable <tool> block this way; there is no real tool to run
 const PARSE_ERROR_TOOL = "__parse_error__";
 
-async function runTool(tc: ToolCall, opts: RunAgentOpts): Promise<string> {
+async function runTool(tc: ToolCall, opts: RunAgentOpts, appliedTracker: { applied: boolean }): Promise<string> {
   const msgId = crypto.randomUUID();
   if (tc.name === PARSE_ERROR_TOOL) {
     const text = `tool call could not be parsed: ${tc.args}`;
@@ -187,11 +194,17 @@ async function runTool(tc: ToolCall, opts: RunAgentOpts): Promise<string> {
     return text;
   }
 
-  if (permission === "edit") return runEdit(tc, args, msgId, opts);
+  if (permission === "edit") return runEdit(tc, args, msgId, opts, appliedTracker);
   return runCommand(tc, args, msgId, opts);
 }
 
-async function runEdit(tc: ToolCall, args: Record<string, unknown>, msgId: string, opts: RunAgentOpts): Promise<string> {
+async function runEdit(
+  tc: ToolCall,
+  args: Record<string, unknown>,
+  msgId: string,
+  opts: RunAgentOpts,
+  appliedTracker: { applied: boolean },
+): Promise<string> {
   let preview;
   try {
     preview =
@@ -222,21 +235,31 @@ async function runEdit(tc: ToolCall, args: Record<string, unknown>, msgId: strin
       return text;
     }
     try {
-      await fsApply(preview.path, preview.after, preview.before_hash);
+      await fsApply(opts.sessionId, preview.path, preview.after, preview.before_hash);
     } catch (e) {
       // e.g. the file changed after the preview: tell the model instead of crashing the loop
       const text = `edit not applied: ${String(e)}`;
       patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "failed", summary: text } });
       return text;
     }
+    appliedTracker.applied = true;
+    // newest checkpoint for this path is the one this edit just created; it's how the Undo button finds it
+    let checkpointId: number | undefined;
+    try {
+      const checkpoints = await checkpointList(opts.sessionId);
+      const forPath = checkpoints.filter((c) => c.path === preview.path);
+      checkpointId = forPath.length > 0 ? Math.max(...forPath.map((c) => c.id)) : undefined;
+    } catch {
+      checkpointId = undefined;
+    }
     const text = `applied: +${added} −${removed} lines`;
-    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "applied", summary: text } });
+    patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "applied", summary: text, checkpoint_id: checkpointId } });
     return text;
   };
 
   if (opts.sessionGrants.editsAllowed) return apply();
 
-  const decision = await opts.requestApproval(tc.id);
+  const decision = await opts.requestApproval(tc.id, card);
   if (decision.action === "deny") {
     const text = `User denied this edit.${decision.note ? ` Note: ${decision.note}` : ""}`;
     patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
@@ -253,7 +276,7 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
   appendToolMessage(opts.dispatch, msgId, tc.id, "", card);
 
   if (!allowed) {
-    const decision = await opts.requestApproval(tc.id);
+    const decision = await opts.requestApproval(tc.id, card);
     if (decision.action === "deny") {
       const text = `User denied this command.${decision.note ? ` Note: ${decision.note}` : ""}`;
       patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "denied", summary: text } });
@@ -300,8 +323,18 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
 
 export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
-  const tools = opts.project ? (opts.skills.length > 0 ? [...TOOLS, USE_SKILL_TOOL] : TOOLS) : undefined;
-  const baseSystem = opts.project ? buildSystemPrompt(opts.project, opts.skills) : SYSTEM_PROMPT;
+  const planMode = opts.planMode ?? false;
+  const readOnlyTools = TOOLS.filter((t) => permissionOf(t.function.name) === "read");
+  const tools = opts.project
+    ? planMode
+      ? opts.skills.length > 0
+        ? [...readOnlyTools, USE_SKILL_TOOL]
+        : readOnlyTools
+      : opts.skills.length > 0
+        ? [...TOOLS, USE_SKILL_TOOL]
+        : TOOLS
+    : undefined;
+  const baseSystem = opts.project ? buildSystemPrompt(opts.project, opts.skills, planMode) : SYSTEM_PROMPT;
   const apiMessagesAll: SendMessage[] = toSendMessages(opts.history);
   const apiMessages = stripOldImages(apiMessagesAll);
   let usage = opts.usage;
@@ -309,6 +342,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const brokenCount = new Map<string, number>();
   const excluded = new Set<string>();
   const needsVision = apiMessages.some((m) => (m.images?.length ?? 0) > 0);
+  const appliedTracker = { applied: false };
 
   const buildBody = (provider: ProviderView): ChatBody => {
     const budget = Math.floor(provider.context_tokens * 0.7) - MAX_TOKENS;
@@ -328,7 +362,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   };
 
   for (let step = 0; step < STEP_LIMIT; step++) {
-    if (opts.isCancelled()) return { status: "cancelled" };
+    if (opts.isCancelled()) return { status: "cancelled", editsApplied: appliedTracker.applied };
 
     const assistantId = crypto.randomUUID();
     dispatch({ type: "append", message: { id: assistantId, role: "assistant", content: "", created_at: Date.now() } });
@@ -376,7 +410,9 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
           : noProviderMessage(result.until);
       patchMessage(dispatch, assistantId, { error });
       await opts.onPersist();
-      return result.cancelled ? { status: "cancelled" } : { status: "no_provider", until: result.until };
+      return result.cancelled
+        ? { status: "cancelled", editsApplied: appliedTracker.applied }
+        : { status: "no_provider", until: result.until, editsApplied: appliedTracker.applied };
     }
 
     patchMessage(dispatch, assistantId, {
@@ -389,14 +425,15 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     opts.onActiveProvider(result.provider);
 
     if (result.toolCalls.length === 0) {
+      if (planMode) patchMessage(dispatch, assistantId, { plan: true });
       await opts.onPersist();
-      return { status: "done" };
+      return { status: "done", editsApplied: appliedTracker.applied };
     }
 
     apiMessages.push({ role: "assistant", content, tool_calls: result.toolCalls });
     for (const tc of result.toolCalls) {
-      if (opts.isCancelled()) return { status: "cancelled" };
-      const resultText = await runTool(tc, opts);
+      if (opts.isCancelled()) return { status: "cancelled", editsApplied: appliedTracker.applied };
+      const resultText = await runTool(tc, opts, appliedTracker);
       apiMessages.push({ role: "tool", content: resultText, tool_call_id: tc.id });
 
       const brokenJson = tc.name === PARSE_ERROR_TOOL || resultText.startsWith("invalid JSON arguments:");
@@ -420,5 +457,5 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     message: { id: crypto.randomUUID(), role: "assistant", content: "", error: "Step limit reached.", created_at: Date.now() },
   });
   await opts.onPersist();
-  return { status: "step_limit" };
+  return { status: "step_limit", editsApplied: appliedTracker.applied };
 }

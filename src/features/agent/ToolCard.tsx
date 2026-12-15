@@ -1,10 +1,13 @@
+import { useState } from "react";
 import { FileText, Search, Terminal } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { ApprovalCard, type ApprovalDecision } from "@/features/agent/ApprovalCard";
 import type { ChatMessage } from "@/lib/tauri";
 
 type Props = {
   message: ChatMessage;
   onDecision?: (toolCallId: string, decision: ApprovalDecision) => void;
+  onUndo?: (messageId: string, checkpointId: number) => Promise<string | null>;
 };
 
 function parsedPath(args: string): string | null {
@@ -23,9 +26,19 @@ function AutoIcon({ name }: { name: string }) {
 }
 
 // One tool call: an auto-allowed line, a pending approval card, or its terminal result.
-export function ToolCard({ message, onDecision }: Props) {
+export function ToolCard({ message, onDecision, onUndo }: Props) {
   const tool = message.tool;
+  const [undoError, setUndoError] = useState<string | null>(null);
+  const [undoing, setUndoing] = useState(false);
   if (!tool) return null;
+
+  const handleUndo = async () => {
+    if (!onUndo || tool.checkpoint_id === undefined) return;
+    setUndoing(true);
+    const error = await onUndo(message.id, tool.checkpoint_id);
+    setUndoing(false);
+    setUndoError(error);
+  };
 
   if (tool.status === "auto") {
     const path = parsedPath(tool.args);
@@ -47,15 +60,25 @@ export function ToolCard({ message, onDecision }: Props) {
   const borderColor =
     tool.status === "denied" || tool.status === "failed" ? "border-destructive" : tool.status === "applied" ? "border-success" : "border-border";
 
+  const canUndo = tool.status === "applied" && !tool.reverted && tool.checkpoint_id !== undefined && onUndo;
+
   return (
     <div className={`flex flex-col gap-2 rounded-lg border ${borderColor} bg-card p-3 text-sm`}>
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono text-xs text-muted-foreground">{tool.name}</span>
-        <span className="text-xs text-muted-foreground">{tool.status}</span>
+        <span className="text-xs text-muted-foreground">{tool.reverted ? "reverted" : tool.status}</span>
       </div>
       <p>{tool.summary}</p>
       {tool.output && (
         <pre className="max-h-60 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs">{tool.output}</pre>
+      )}
+      {canUndo && (
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="outline" size="sm" className="h-7 w-fit" disabled={undoing} onClick={handleUndo}>
+            {undoing ? "Undoing…" : "Undo"}
+          </Button>
+          {undoError && <span className="text-xs text-destructive">{undoError}</span>}
+        </div>
       )}
     </div>
   );

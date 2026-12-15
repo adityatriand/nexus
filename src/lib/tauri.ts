@@ -119,6 +119,9 @@ export type ToolCard = {
   summary: string;
   diff?: string;
   output?: string;
+  // maps an applied edit card to the checkpoint it created, for the Undo button
+  checkpoint_id?: number;
+  reverted?: boolean;
 };
 
 export type ChatMessage = {
@@ -136,6 +139,8 @@ export type ChatMessage = {
   tool_calls?: { id: string; name: string; args: string }[];
   tool_call_id?: string;
   tool?: ToolCard;
+  // true for a plan-mode final answer, so it can show Approve plan / Edit plan
+  plan?: boolean;
 };
 
 export type Session = {
@@ -146,6 +151,7 @@ export type Session = {
   pinned_provider: string | null;
   project_root: string | null;
   messages: ChatMessage[];
+  plan_mode?: boolean;
 };
 
 export type SessionSummary = { id: string; title: string; updated_at: number };
@@ -180,7 +186,8 @@ export function sessionDelete(id: string): Promise<void> {
 
 export type ContextFolder = { path: string; tree: string; readme: string | null };
 
-export type ProjectInfo = { root: string; name: string; repo_map: string; rules: string | null; context: ContextFolder[] };
+// suggested_context: team docs found for this repo (e.g. others/docs/grill-me/<name>/<branch>) not yet added as context
+export type ProjectInfo = { root: string; name: string; repo_map: string; rules: string | null; context: ContextFolder[]; suggested_context: string[] };
 export type ReadResult = { path: string; text: string; start: number; end: number; total_lines: number };
 export type Hit = { path: string; line: number; text: string };
 export type Preview = { path: string; before: string; after: string; before_hash: string };
@@ -211,8 +218,46 @@ export function fsWritePreview(path: string, content: string): Promise<Preview> 
   return invoke("fs_write_preview", { path, content });
 }
 
-export function fsApply(path: string, content: string, expectedHash: string): Promise<void> {
-  return invoke("fs_apply", { path, content, expectedHash });
+// Saves a checkpoint (the file before this edit) under the session so the edit can be undone
+export function fsApply(sessionId: string, path: string, content: string, expectedHash: string): Promise<void> {
+  return invoke("fs_apply", { sessionId, path, content, expectedHash });
+}
+
+export type Checkpoint = { id: number; path: string; ts: number; existed: boolean; reverted: boolean };
+export type RevertResult = { id: number; ok: boolean; error: string | null };
+
+export function checkpointList(sessionId: string): Promise<Checkpoint[]> {
+  return invoke("checkpoint_list", { sessionId });
+}
+
+// Reverts newest first; refuses a file that changed after the edit
+export function checkpointRevert(sessionId: string, ids: number[]): Promise<RevertResult[]> {
+  return invoke("checkpoint_revert", { sessionId, ids });
+}
+
+export function verifyGet(): Promise<string | null> {
+  return invoke("verify_get", {});
+}
+
+export function verifySet(command: string | null): Promise<string | null> {
+  return invoke("verify_set", { command });
+}
+
+export type SessionHit = { id: string; title: string; updated_at: number; snippet: string };
+
+export function sessionsSearch(query: string): Promise<SessionHit[]> {
+  return invoke("sessions_search", { query });
+}
+
+// path comes from the save dialog; Rust only writes files ending in .md
+export function exportMarkdown(path: string, content: string): Promise<void> {
+  return invoke("export_markdown", { path, content });
+}
+
+export type DayStat = { day: string; provider: string; requests: number; ok: number; failed: number; rate_limited: number };
+
+export function routerStats(days: number): Promise<DayStat[]> {
+  return invoke("router_stats", { days });
 }
 
 export function cmdRun(

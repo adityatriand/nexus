@@ -86,6 +86,7 @@ export async function sendWithFallback(opts: {
 
     const body = buildBody(provider);
     const start = performance.now();
+    const sentAt = Date.now();
     let firstTokenAt: number | null = null;
     let content = "";
     let toolCallState = EMPTY_STATE;
@@ -103,9 +104,18 @@ export async function sendWithFallback(opts: {
 
     const nowAfter = Date.now();
     const outcome = classify(res.status);
+    const ms = nowAfter - sentAt;
+    const logAttempt = async (ok: boolean) => {
+      try {
+        await routerLog({ ts: nowAfter, provider: provider.id, status: res.status, ok, ms });
+      } catch (e) {
+        console.warn("router_log failed", e);
+      }
+    };
 
     if (outcome === "ok") {
       await saveUsage(recordResult(usage, provider.id, res.status, res.retry_after_s, nowAfter));
+      await logAttempt(true);
       let toolCalls: ToolCall[];
       if (provider.native_tools) {
         toolCalls = finish(toolCallState);
@@ -135,11 +145,7 @@ export async function sendWithFallback(opts: {
     tried.add(provider.id);
 
     const reason = (res.error ?? `HTTP ${res.status}`).slice(0, 120);
-    try {
-      await routerLog({ ts: nowAfter, from: provider.id, status: res.status, reason });
-    } catch (e) {
-      console.warn("router_log failed", e);
-    }
+    await logAttempt(false);
     onSwitch({ from: provider.name, reason });
   }
 }

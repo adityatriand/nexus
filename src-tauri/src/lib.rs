@@ -60,6 +60,10 @@ fn project_open(
         .iter()
         .map(|p| fs_tools::build_context_folder(p))
         .collect();
+    info.suggested_context = fs_tools::suggested_context(Path::new(&info.root))
+        .into_iter()
+        .filter(|p| !context.iter().any(|c| c.to_string_lossy() == *p))
+        .collect();
     *state.context.lock().unwrap() = context;
     Ok(info)
 }
@@ -167,12 +171,99 @@ fn fs_write_preview(
 
 #[tauri::command]
 fn fs_apply(
+    session_id: String,
     path: String,
     content: String,
     expected_hash: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    fs_tools::apply(&project_root(&state)?, &path, &content, &expected_hash)
+    let root = project_root(&state)?;
+    let (real, before, existed) = fs_tools::apply_prepare(&root, &path, &expected_hash)?;
+    let rel = real
+        .strip_prefix(&root)
+        .unwrap_or(&real)
+        .to_string_lossy()
+        .to_string();
+    store::checkpoint_save(
+        &state.data_dir,
+        &session_id,
+        &rel,
+        &before,
+        existed,
+        &fs_tools::sha(&content),
+    )?;
+    fs_tools::write_checked(&real, &content)
+}
+
+#[tauri::command]
+fn checkpoint_list(
+    session_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<store::Checkpoint>, String> {
+    store::checkpoint_list(&state.data_dir, &session_id)
+}
+
+#[tauri::command]
+fn checkpoint_revert(
+    session_id: String,
+    ids: Vec<u64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<store::RevertResult>, String> {
+    let root = project_root(&state)?;
+    store::checkpoint_revert(&state.data_dir, &session_id, &root, ids)
+}
+
+#[tauri::command]
+fn verify_get(state: tauri::State<'_, AppState>) -> Option<String> {
+    let root = project_root(&state).ok()?;
+    state
+        .config
+        .lock()
+        .unwrap()
+        .project_verify
+        .get(&root.to_string_lossy().to_string())
+        .cloned()
+}
+
+#[tauri::command]
+fn verify_set(
+    command: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let root = project_root(&state)?.to_string_lossy().to_string();
+    let trimmed = command
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+    let mut cfg = state.config.lock().unwrap();
+    match &trimmed {
+        Some(cmd) => {
+            cfg.project_verify.insert(root, cmd.clone());
+        }
+        None => {
+            cfg.project_verify.remove(&root);
+        }
+    }
+    config::save(&state.path, &cfg)?;
+    Ok(trimmed)
+}
+
+#[tauri::command]
+fn sessions_search(query: String, state: tauri::State<'_, AppState>) -> Vec<store::SessionHit> {
+    store::sessions_search(&state.data_dir, &query)
+}
+
+#[tauri::command]
+fn export_markdown(path: String, content: String) -> Result<(), String> {
+    fs_tools::export_markdown(Path::new(&path), &content)
+}
+
+#[tauri::command]
+fn router_stats(days: u32, state: tauri::State<'_, AppState>) -> Vec<store::DayStat> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    store::router_stats(&state.data_dir, days, now_ms)
 }
 
 #[tauri::command]
@@ -315,6 +406,26 @@ fn config_get(state: tauri::State<'_, AppState>) -> config::ConfigView {
 }
 
 #[tauri::command]
+fn privacy_get(state: tauri::State<'_, AppState>) -> config::PrivacySettings {
+    config::PrivacySettings {
+        guard: state.config.lock().unwrap().privacy_guard,
+    }
+}
+
+#[tauri::command]
+fn privacy_set(
+    guard: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<config::PrivacySettings, String> {
+    let mut cfg = state.config.lock().unwrap();
+    cfg.privacy_guard = guard;
+    config::save(&state.path, &cfg)?;
+    Ok(config::PrivacySettings {
+        guard: cfg.privacy_guard,
+    })
+}
+
+#[tauri::command]
 fn config_set_provider(
     id: String,
     patch: config::ProviderPatch,
@@ -399,21 +510,32 @@ async fn llm_chat(
     on_event: tauri::ipc::Channel<llm::LlmEvent>,
     state: tauri::State<'_, AppState>,
 ) -> Result<llm::ChatResult, String> {
-    let provider = {
+    let (provider, guard, extra_keys) = {
         let cfg = state.config.lock().unwrap();
-        cfg.providers
+        let provider = cfg
+            .providers
             .iter()
             .find(|p| p.id == provider_id)
             .cloned()
-            .ok_or_else(|| "unknown provider".to_string())?
+            .ok_or_else(|| "unknown provider".to_string())?;
+        let extra_keys = cfg
+            .providers
+            .iter()
+            .filter(|p| !p.api_key.is_empty())
+            .map(|p| p.api_key.clone())
+            .collect();
+        (provider, cfg.privacy_guard, extra_keys)
     };
+    if let Some(blocked) = llm::privacy_block(guard, &provider) {
+        return Ok(blocked);
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     state
         .cancels
         .lock()
         .unwrap()
         .insert(request_id.clone(), cancel.clone());
-    let result = llm::chat_stream(provider, body, cancel, on_event).await;
+    let result = llm::chat_stream(provider, body, extra_keys, cancel, on_event).await;
     state.cancels.lock().unwrap().remove(&request_id);
     Ok(result)
 }
@@ -470,6 +592,7 @@ fn session_delete(id: String, state: tauri::State<'_, AppState>) -> Result<(), S
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let path = config::config_path(app.handle())?;
             let cfg = config::load(&path)?;
@@ -491,6 +614,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             config_get,
+            privacy_get,
+            privacy_set,
             config_set_provider,
             config_set_order,
             config_add_provider,
@@ -513,6 +638,13 @@ pub fn run() {
             fs_edit_preview,
             fs_write_preview,
             fs_apply,
+            checkpoint_list,
+            checkpoint_revert,
+            verify_get,
+            verify_set,
+            sessions_search,
+            export_markdown,
+            router_stats,
             cmd_run,
             cmd_cancel,
             perms_get,

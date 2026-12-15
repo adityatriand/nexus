@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
 import { ToolCard } from "@/features/agent/ToolCard";
@@ -56,7 +57,19 @@ function UserContent({ display }: { display: string }) {
   );
 }
 
-function AssistantBubble({ message, streaming }: { message: ChatMessage; streaming: boolean }) {
+function AssistantBubble({
+  message,
+  streaming,
+  showPlanActions,
+  onApprovePlan,
+  onEditPlan,
+}: {
+  message: ChatMessage;
+  streaming: boolean;
+  showPlanActions: boolean;
+  onApprovePlan?: () => void;
+  onEditPlan?: () => void;
+}) {
   return (
     <div className="flex max-w-[75ch] flex-col gap-1">
       {message.provider && (
@@ -79,6 +92,16 @@ function AssistantBubble({ message, streaming }: { message: ChatMessage; streami
         {streaming && <span className="animate-pulse">▍</span>}
       </div>
       {message.error && <span className="text-sm text-destructive">{message.error}</span>}
+      {showPlanActions && (
+        <div className="flex gap-2 pt-1">
+          <Button type="button" size="sm" onClick={onApprovePlan}>
+            Approve plan
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={onEditPlan}>
+            Edit plan
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -87,10 +110,14 @@ type Props = {
   messages: ChatMessage[];
   streamingId: string | null;
   onToolDecision?: (toolCallId: string, decision: ApprovalDecision) => void;
+  onUndo?: (messageId: string, checkpointId: number) => Promise<string | null>;
+  onApprovePlan?: () => void;
+  onEditPlan?: () => void;
 };
 
-export function MessageList({ messages, streamingId, onToolDecision }: Props) {
+export function MessageList({ messages, streamingId, onToolDecision, onUndo, onApprovePlan, onEditPlan }: Props) {
   const [openImage, setOpenImage] = useState<string | null>(null);
+  const lastId = messages[messages.length - 1]?.id;
 
   return (
     <div className="flex flex-col gap-4 p-4">
@@ -128,7 +155,7 @@ export function MessageList({ messages, streamingId, onToolDecision }: Props) {
           return (
             <div key={m.id} className="flex justify-start">
               <div className="max-w-[75ch] flex-1">
-                <ToolCard message={m} onDecision={onToolDecision} />
+                <ToolCard message={m} onDecision={onToolDecision} onUndo={onUndo} />
               </div>
             </div>
           );
@@ -137,7 +164,13 @@ export function MessageList({ messages, streamingId, onToolDecision }: Props) {
         if (!m.content && !m.error && m.id !== streamingId && (m.tool_calls?.length ?? 0) > 0) return null;
         return (
           <div key={m.id} className="flex justify-start">
-            <AssistantBubble message={m} streaming={m.id === streamingId} />
+            <AssistantBubble
+              message={m}
+              streaming={m.id === streamingId}
+              showPlanActions={Boolean(m.plan) && m.id === lastId && m.id !== streamingId}
+              onApprovePlan={onApprovePlan}
+              onEditPlan={onEditPlan}
+            />
           </div>
         );
       })}

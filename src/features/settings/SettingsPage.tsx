@@ -6,10 +6,10 @@ import { RouterSection } from "@/features/router/RouterSection";
 import { SkillsSection } from "@/features/skills/SkillsSection";
 
 const NAV = [
-  { id: "providers", label: "Providers & keys", Section: ProvidersSection },
-  { id: "router", label: "Router", Section: RouterSection },
-  { id: "permissions", label: "Permissions", Section: PermissionsSection },
-  { id: "skills", label: "Skills & commands", Section: SkillsSection },
+  { id: "providers", label: "Providers & keys" },
+  { id: "router", label: "Router" },
+  { id: "permissions", label: "Permissions" },
+  { id: "skills", label: "Skills & commands" },
 ];
 
 type Props = { section?: string; onBack: () => void };
@@ -21,8 +21,6 @@ export function SettingsPage({ section, onBack }: Props) {
   useEffect(() => {
     setActive(section ?? "providers");
   }, [section]);
-
-  const ActiveSection = NAV.find((n) => n.id === active)?.Section ?? ProvidersSection;
 
   return (
     <div className="flex h-full w-full">
@@ -53,7 +51,10 @@ export function SettingsPage({ section, onBack }: Props) {
       <div className="flex-1 overflow-y-auto">
         <div data-tauri-drag-region className="h-[28px]" />
         <div className="mx-auto flex max-w-[1080px] flex-col px-8 py-7">
-          <ActiveSection />
+          {active === "providers" && <ProvidersSection />}
+          {active === "router" && <RouterSection onNavigate={setActive} />}
+          {active === "permissions" && <PermissionsSection />}
+          {active === "skills" && <SkillsSection />}
         </div>
       </div>
     </div>

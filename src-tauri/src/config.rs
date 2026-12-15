@@ -31,6 +31,10 @@ pub struct ProviderConfig {
     pub extra_models: Vec<String>, // free models a provider's /models doesn't list
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub trains_on_data: bool,
+    #[serde(default)]
+    pub privacy_note: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -44,6 +48,15 @@ pub struct Config {
     // keyed by canonical project root
     #[serde(default)]
     pub project_context: HashMap<String, Vec<String>>,
+    // keyed by canonical project root
+    #[serde(default)]
+    pub project_verify: HashMap<String, String>,
+    #[serde(default = "default_privacy_guard")]
+    pub privacy_guard: bool,
+}
+
+fn default_privacy_guard() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -65,6 +78,11 @@ pub struct Permissions {
     pub command_allowlist: Vec<String>,
 }
 
+#[derive(Serialize)]
+pub struct PrivacySettings {
+    pub guard: bool,
+}
+
 pub fn default_providers() -> Vec<ProviderConfig> {
     vec![
         ProviderConfig {
@@ -83,6 +101,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             note: "Free · per-model limits".to_string(),
+            trains_on_data: false, // overwritten by with_default_privacy
+            privacy_note: String::new(),
         },
         ProviderConfig {
             id: "cloudflare".to_string(),
@@ -101,6 +121,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             note: "Free · 10k neurons/day · needs account ID".to_string(),
+            trains_on_data: false,
+            privacy_note: String::new(),
         },
         ProviderConfig {
             id: "gemini".to_string(),
@@ -118,6 +140,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             note: "AI Studio free tier".to_string(),
+            trains_on_data: false,
+            privacy_note: String::new(),
         },
         ProviderConfig {
             id: "zai".to_string(),
@@ -135,6 +159,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec!["glm-4.7-flash".to_string(), "glm-4.5-flash".to_string()],
             note: "Only *-flash models are free".to_string(),
+            trains_on_data: false,
+            privacy_note: String::new(),
         },
         ProviderConfig {
             id: "cohere".to_string(),
@@ -152,8 +178,70 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             note: "Trial key · 1,000 calls/month".to_string(),
+            trains_on_data: false,
+            privacy_note: String::new(),
         },
     ]
+}
+
+/// Official terms checked 2026-12-15; unknown/custom providers default to "assume it trains".
+fn default_privacy(id: &str) -> (bool, String) {
+    match id {
+        "gemini" => (
+            true,
+            "Unpaid Services: Google uses the content you submit… to improve; human reviewers may read it"
+                .to_string(),
+        ),
+        "cohere" => (
+            true,
+            "trial: input/output may be used for research and development, de-identified".to_string(),
+        ),
+        "groq" => (
+            false,
+            "not permitted to use Inputs or Outputs for training".to_string(),
+        ),
+        "cloudflare" => (
+            false,
+            "does not use Customer Content… to train AI models".to_string(),
+        ),
+        "zai" => (
+            false,
+            "will not train models on End User Content except for abuse/safety".to_string(),
+        ),
+        _ => (
+            true,
+            "Unknown terms — marked as training until you change it".to_string(),
+        ),
+    }
+}
+
+fn with_default_privacy(mut providers: Vec<ProviderConfig>) -> Vec<ProviderConfig> {
+    for p in providers.iter_mut() {
+        let (trains_on_data, privacy_note) = default_privacy(&p.id);
+        p.trains_on_data = trains_on_data;
+        p.privacy_note = privacy_note;
+    }
+    providers
+}
+
+/// A plain http endpoint would send the key unencrypted, so only local servers (Ollama, LM Studio) may use it.
+fn is_local_base_url(base_url: &str) -> bool {
+    ["http://localhost", "http://127.0.0.1"].iter().any(|p| {
+        base_url == *p
+            || base_url.starts_with(&format!("{p}:"))
+            || base_url.starts_with(&format!("{p}/"))
+    })
+}
+
+fn custom_privacy(local: bool) -> (bool, String) {
+    if local {
+        (false, "Local model — data stays on this Mac".to_string())
+    } else {
+        (
+            true,
+            "Unknown terms — marked as training until you change it".to_string(),
+        )
+    }
 }
 
 /// Image-capable models checked live on 2026-12-14 (Z.ai's was overloaded then; listed free on its pricing page).
@@ -178,11 +266,13 @@ fn with_default_vision(mut providers: Vec<ProviderConfig>) -> Vec<ProviderConfig
 
 pub fn default_config() -> Config {
     Config {
-        version: 2,
-        providers: with_default_vision(default_providers()),
+        version: 3,
+        providers: with_default_privacy(with_default_vision(default_providers())),
         permissions: Permissions::default(),
         skills: SkillsConfig::default(),
         project_context: HashMap::new(),
+        project_verify: HashMap::new(),
+        privacy_guard: true,
     }
 }
 
@@ -200,7 +290,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut config: Config = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let existing_ids: HashSet<String> = config.providers.iter().map(|p| p.id.clone()).collect();
-    for def in with_default_vision(default_providers()) {
+    for def in with_default_privacy(with_default_vision(default_providers())) {
         if !existing_ids.contains(&def.id) {
             config.providers.push(def);
         }
@@ -213,6 +303,19 @@ pub fn load(path: &Path) -> Result<Config, String> {
             }
         }
         config.version = 2;
+    }
+    // v2 files predate the privacy guard: fill trains_on_data/privacy_note once
+    if config.version < 3 {
+        for p in config.providers.iter_mut() {
+            let (trains_on_data, privacy_note) = if p.id.starts_with("custom-") {
+                custom_privacy(is_local_base_url(&p.base_url))
+            } else {
+                default_privacy(&p.id)
+            };
+            p.trains_on_data = trains_on_data;
+            p.privacy_note = privacy_note;
+        }
+        config.version = 3;
     }
     Ok(config)
 }
@@ -257,6 +360,8 @@ pub struct ProviderView {
     pub native_tools: bool,
     pub vision_model: Option<String>,
     pub note: String,
+    pub trains_on_data: bool,
+    pub privacy_note: String,
 }
 
 #[derive(Serialize)]
@@ -299,6 +404,8 @@ impl From<&ProviderConfig> for ProviderView {
             native_tools: p.native_tools,
             vision_model: p.vision_model.clone(),
             note: p.note.clone(),
+            trains_on_data: p.trains_on_data,
+            privacy_note: p.privacy_note.clone(),
         }
     }
 }
@@ -322,6 +429,7 @@ pub struct ProviderPatch {
     pub monthly: Option<Option<u32>>,
     pub native_tools: Option<bool>,
     pub vision_model: Option<Option<String>>,
+    pub trains_on_data: Option<bool>,
 }
 
 pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Result<(), String> {
@@ -364,6 +472,9 @@ pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Resul
     if let Some(monthly) = patch.monthly {
         provider.monthly = monthly;
     }
+    if let Some(trains_on_data) = patch.trains_on_data {
+        provider.trains_on_data = trains_on_data;
+    }
     Ok(())
 }
 
@@ -384,12 +495,7 @@ pub fn add_custom(config: &mut Config, np: NewProvider) -> Result<String, String
         return Err("name must be 1–40 characters".to_string());
     }
     let base_url = np.base_url.trim().trim_end_matches('/').to_string();
-    // plain http would send the key unencrypted, so only local servers (Ollama, LM Studio) may use it
-    let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| {
-        base_url == *p
-            || base_url.starts_with(&format!("{p}:"))
-            || base_url.starts_with(&format!("{p}/"))
-    });
+    let local = is_local_base_url(&base_url);
     if !(base_url.starts_with("https://") || local) {
         return Err(
             "base URL must start with https:// (or http://localhost for a local server)"
@@ -418,6 +524,7 @@ pub fn add_custom(config: &mut Config, np: NewProvider) -> Result<String, String
         id = format!("{base_id}-{n}");
         n += 1;
     }
+    let (trains_on_data, privacy_note) = custom_privacy(local);
     config.providers.push(ProviderConfig {
         id: id.clone(),
         name: name.to_string(),
@@ -434,6 +541,8 @@ pub fn add_custom(config: &mut Config, np: NewProvider) -> Result<String, String
         vision_model: None,
         extra_models: Vec::new(),
         note: "Custom OpenAI-compatible endpoint".to_string(),
+        trains_on_data,
+        privacy_note,
     });
     Ok(id)
 }
@@ -534,9 +643,55 @@ mod tests {
         }
         save(&path, &c).unwrap();
         let loaded = load(&path).unwrap();
-        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.version, 3); // v1 -> v2 (vision) -> v3 (privacy), in one load
         let groq = loaded.providers.iter().find(|p| p.id == "groq").unwrap();
         assert_eq!(groq.vision_model.as_deref(), Some("qwen/qwen3.8-27b"));
+    }
+
+    #[test]
+    fn v2_config_migrates_privacy_fields() {
+        let dir = std::env::temp_dir().join(format!("nexus-v2-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut c = default_config();
+        c.version = 2;
+        for p in c.providers.iter_mut() {
+            p.trains_on_data = false;
+            p.privacy_note = String::new();
+        }
+        save(&path, &c).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.version, 3);
+        let gemini = loaded.providers.iter().find(|p| p.id == "gemini").unwrap();
+        assert!(gemini.trains_on_data);
+        let groq = loaded.providers.iter().find(|p| p.id == "groq").unwrap();
+        assert!(!groq.trains_on_data);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn default_providers_have_expected_trains_on_data() {
+        let cfg = default_config();
+        let get = |id: &str| {
+            cfg.providers
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap()
+                .trains_on_data
+        };
+        assert!(get("gemini"));
+        assert!(get("cohere"));
+        assert!(!get("groq"));
+        assert!(!get("cloudflare"));
+        assert!(!get("zai"));
+    }
+
+    #[test]
+    fn privacy_guard_defaults_true_when_missing_from_json() {
+        let mut v = serde_json::to_value(default_config()).unwrap();
+        v.as_object_mut().unwrap().remove("privacy_guard");
+        let cfg: Config = serde_json::from_value(v).unwrap();
+        assert!(cfg.privacy_guard);
     }
 
     #[test]
@@ -579,6 +734,23 @@ mod tests {
     }
 
     #[test]
+    fn add_custom_sets_trains_on_data_by_locality() {
+        let mut c = default_config();
+        let id = add_custom(&mut c, np("Remote", "https://api.example.com")).unwrap();
+        let p = c.providers.iter().find(|p| p.id == id).unwrap();
+        assert!(p.trains_on_data);
+        assert_eq!(
+            p.privacy_note,
+            "Unknown terms — marked as training until you change it"
+        );
+
+        let id2 = add_custom(&mut c, np("Local", "http://localhost:11434/v1")).unwrap();
+        let p2 = c.providers.iter().find(|p| p.id == id2).unwrap();
+        assert!(!p2.trains_on_data);
+        assert_eq!(p2.privacy_note, "Local model — data stays on this Mac");
+    }
+
+    #[test]
     fn remove_custom_refuses_builtins() {
         let mut c = default_config();
         assert!(remove_custom(&mut c, "groq").is_err());
@@ -613,6 +785,8 @@ mod tests {
                 permissions: Permissions::default(),
                 skills: SkillsConfig::default(),
                 project_context: HashMap::new(),
+                project_verify: HashMap::new(),
+                privacy_guard: true,
             },
         )
         .unwrap();
