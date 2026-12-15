@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Lock } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
@@ -92,6 +93,12 @@ function AssistantBubble({
         {streaming && <span className="animate-pulse">▍</span>}
       </div>
       {message.error && <span className="text-sm text-destructive">{message.error}</span>}
+      {!!message.redacted && (
+        <span className="flex items-center gap-1 text-xs text-muted-foreground">
+          <Lock className="size-3" />
+          {`${message.redacted} secret(s) were redacted before sending`}
+        </span>
+      )}
       {showPlanActions && (
         <div className="flex gap-2 pt-1">
           <Button type="button" size="sm" onClick={onApprovePlan}>

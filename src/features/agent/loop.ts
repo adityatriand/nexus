@@ -28,6 +28,16 @@ export function noProviderMessage(until: number | null): string {
 
 export const NO_VISION_MESSAGE = "No provider with an image model is available — add one in Settings › Providers";
 
+export const PRIVACY_BLOCKED_MESSAGE =
+  "All providers with a key may train on your data. Add a key for a provider that doesn't (Groq, Cloudflare, Z.ai) " +
+  "or turn off the privacy guard in Settings › Privacy.";
+
+// True when every provider with a key is blocked by the privacy guard, not by cooldowns or limits.
+export function onlyPrivacyBlocked(providers: ProviderView[], privacyGuard: boolean): boolean {
+  const withKey = providers.filter((p) => p.has_key);
+  return privacyGuard && withKey.length > 0 && withKey.every((p) => p.trains_on_data);
+}
+
 export const AGENT_RULES = `You are Nexus, an autonomous coding agent working in a local project.
 Use tools to inspect the project before making changes; don't invent paths or behavior you haven't read.
 edit_file needs an exact, unique old_text, copied from a prior read_file result WITHOUT the line-number prefix.
@@ -109,6 +119,7 @@ export type RunAgentOpts = {
   usage: Usage;
   invalid: Set<string>;
   pinned: string | null;
+  privacyGuard: boolean;
   project: ProjectInfo | null;
   history: ChatMessage[];
   skills: SkillMeta[];
@@ -380,6 +391,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
       invalid: opts.invalid,
       pinned: opts.pinned,
       needsVision,
+      privacyGuard: opts.privacyGuard,
       exclude: excluded,
       buildBody,
       onText: (delta) => {
@@ -407,7 +419,9 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
         ? "Cancelled"
         : needsVision && !opts.providers.some((p) => p.vision_model !== null)
           ? NO_VISION_MESSAGE
-          : noProviderMessage(result.until);
+          : onlyPrivacyBlocked(opts.providers, opts.privacyGuard)
+            ? PRIVACY_BLOCKED_MESSAGE
+            : noProviderMessage(result.until);
       patchMessage(dispatch, assistantId, { error });
       await opts.onPersist();
       return result.cancelled
@@ -421,6 +435,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
       ttft_ms: result.ttftMs ?? undefined,
       switches: switches.length > 0 ? switches : undefined,
       tool_calls: result.toolCalls.length > 0 ? result.toolCalls : undefined,
+      redacted: result.redacted > 0 ? result.redacted : undefined,
     });
     opts.onActiveProvider(result.provider);
 

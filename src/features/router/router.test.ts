@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderView } from "@/lib/tauri";
-import { classify, dayKey, monthKey, pick, recordFallback, recordResult, recordSend, stateOf, type Usage } from "@/features/router/router";
+import { classify, dayKey, isPrivacyBlocked, monthKey, pick, recordFallback, recordResult, recordSend, stateOf, type Usage } from "@/features/router/router";
 
 function provider(overrides: Partial<ProviderView> & { id: string }): ProviderView {
   return {
@@ -19,6 +19,8 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
     native_tools: false,
     note: "",
     vision_model: null,
+    trains_on_data: false,
+    privacy_note: "",
     ...overrides,
   };
 }
@@ -157,9 +159,24 @@ describe("recordFallback", () => {
 
 describe("pinned + tried", () => {
   it("does not return a pinned provider that was already tried", () => {
-    const p = { id: "groq", name: "Groq", base_url: "", enabled: true, has_key: true, key_hint: null, model: "m", account_id: null, needs_account_id: false, rpm: null, daily: null, monthly: null, context_tokens: 1, native_tools: true, note: "", vision_model: null };
+    const p = { id: "groq", name: "Groq", base_url: "", enabled: true, has_key: true, key_hint: null, model: "m", account_id: null, needs_account_id: false, rpm: null, daily: null, monthly: null, context_tokens: 1, native_tools: true, note: "", vision_model: null, trains_on_data: false, privacy_note: "" };
     const r = pick([p], {}, Date.now(), { invalid: new Set(), tried: new Set(["groq"]), pinned: "groq" });
     expect(r.provider).toBeNull();
+  });
+});
+
+describe("privacyGuard", () => {
+  it("blocks a provider that trains on data only when the guard is on, never puts it on cooldown", () => {
+    const trains = provider({ id: "a", trains_on_data: true });
+    expect(stateOf(trains, {}, 0, new Set(), undefined, true)).toEqual({ ok: false, blocked: "privacy", until: null });
+    expect(stateOf(trains, {}, 0, new Set(), undefined, false)).toEqual({ ok: true });
+    expect(isPrivacyBlocked(trains, {}, 0, new Set(), true)).toBe(true);
+  });
+
+  it("skips a privacy-blocked provider in pick and falls through to one that doesn't train", () => {
+    const providers = [provider({ id: "a", trains_on_data: true }), provider({ id: "b", trains_on_data: false })];
+    const result = pick(providers, {}, 0, { invalid: new Set(), tried: new Set(), privacyGuard: true });
+    expect(result.provider?.id).toBe("b");
   });
 });
 

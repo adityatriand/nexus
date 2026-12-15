@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { stateOf, type Usage } from "@/features/router/router";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { isPrivacyBlocked, stateOf, type Usage } from "@/features/router/router";
 import { UsageChart } from "@/features/router/UsageChart";
 import type { ConfigView, DayStat, ProviderView } from "@/lib/tauri";
-import { configGet, routerStats, usageLoad } from "@/lib/tauri";
+import { configGet, privacyGet, routerStats, usageLoad } from "@/lib/tauri";
 
 const RULES = [
   { title: "Fall back on", body: "429 rate limit, 5xx, timeout over 30 s, broken tool call (after one repair try)" },
@@ -18,8 +19,8 @@ function formatMmSs(ms: number): string {
 }
 
 // Settings has no runtime "invalid key" tracking (that lives in the chat session), so it only reads config + saved usage.
-function stateInfo(p: ProviderView, usage: Usage, now: number): { text: string; className: string } {
-  const s = stateOf(p, usage, now, new Set());
+function stateInfo(p: ProviderView, usage: Usage, now: number, privacyGuard: boolean): { text: string; className: string } {
+  const s = stateOf(p, usage, now, new Set(), undefined, privacyGuard);
   if (s.ok) return { text: "ready", className: "text-success" };
   switch (s.blocked) {
     case "cooldown":
@@ -38,6 +39,8 @@ function stateInfo(p: ProviderView, usage: Usage, now: number): { text: string; 
       return { text: "off", className: "text-muted-foreground" };
     case "no_vision":
       return { text: "no image model", className: "text-muted-foreground" };
+    case "privacy":
+      return { text: "blocked · privacy", className: "text-muted-foreground" };
   }
 }
 
@@ -49,6 +52,7 @@ export function RouterSection({ onNavigate }: Props) {
   const [stats, setStats] = useState<DayStat[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState("");
+  const [privacyGuard, setPrivacyGuard] = useState(true);
 
   useEffect(() => {
     configGet()
@@ -59,6 +63,9 @@ export function RouterSection({ onNavigate }: Props) {
       .catch(() => {});
     routerStats(7)
       .then(setStats)
+      .catch(() => {});
+    privacyGet()
+      .then((p) => setPrivacyGuard(p.guard))
       .catch(() => {});
   }, []);
 
@@ -90,7 +97,8 @@ export function RouterSection({ onNavigate }: Props) {
         </div>
         <ol className="flex flex-col gap-2">
           {providers.map((p, i) => {
-            const info = stateInfo(p, usage, now);
+            const info = stateInfo(p, usage, now, privacyGuard);
+            const blockedByPrivacy = isPrivacyBlocked(p, usage, now, new Set(), privacyGuard);
             return (
               <li key={p.id} className="flex items-center gap-3 rounded-md border border-border px-3 py-2.5">
                 <span className="w-4 shrink-0 font-mono text-xs text-muted-foreground">{i + 1}</span>
@@ -99,7 +107,18 @@ export function RouterSection({ onNavigate }: Props) {
                   <span className="truncate font-mono text-xs text-muted-foreground">{p.model}</span>
                   {p.vision_model && <Badge variant="outline">{p.vision_model}</Badge>}
                 </span>
-                <span className={`shrink-0 text-xs ${info.className}`}>{info.text}</span>
+                {blockedByPrivacy ? (
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className={`shrink-0 text-xs ${info.className}`}>{info.text}</span>
+                      </TooltipTrigger>
+                      <TooltipContent>{p.privacy_note}</TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                ) : (
+                  <span className={`shrink-0 text-xs ${info.className}`}>{info.text}</span>
+                )}
               </li>
             );
           })}

@@ -16,7 +16,7 @@ export type ProviderUsage = {
 
 export type Usage = Record<string, ProviderUsage>;
 
-export type Blocked = "disabled" | "no_key" | "invalid_key" | "cooldown" | "rpm" | "daily" | "monthly" | "no_vision";
+export type Blocked = "disabled" | "no_key" | "invalid_key" | "cooldown" | "rpm" | "daily" | "monthly" | "no_vision" | "privacy";
 
 export type Outcome = "ok" | "fallback_cooldown" | "fallback_invalid" | "fallback_skip" | "cancelled";
 
@@ -56,11 +56,13 @@ export function stateOf(
   now: number,
   invalid: Set<string>,
   needsVision?: boolean,
+  privacyGuard?: boolean,
 ): { ok: true } | { ok: false; blocked: Blocked; until: number | null } {
   if (!p.enabled) return { ok: false, blocked: "disabled", until: null };
   if (!p.has_key) return { ok: false, blocked: "no_key", until: null };
   if (invalid.has(p.id)) return { ok: false, blocked: "invalid_key", until: null };
   if (needsVision && !p.vision_model) return { ok: false, blocked: "no_vision", until: null };
+  if (privacyGuard && p.trains_on_data) return { ok: false, blocked: "privacy", until: null };
 
   const pu = u[p.id] ?? freshUsage();
   if (now < pu.cooldownUntil) return { ok: false, blocked: "cooldown", until: pu.cooldownUntil };
@@ -91,18 +93,24 @@ export function pick(
   providers: ProviderView[],
   u: Usage,
   now: number,
-  opts: { invalid: Set<string>; tried: Set<string>; pinned?: string | null; needsVision?: boolean },
+  opts: { invalid: Set<string>; tried: Set<string>; pinned?: string | null; needsVision?: boolean; privacyGuard?: boolean },
 ): { provider: ProviderView } | { provider: null; until: number | null } {
   // tried applies to a pinned provider too, so an error without a cooldown (e.g. 400) can't loop forever
   const candidates = providers.filter((p) => (opts.pinned ? p.id === opts.pinned : true) && !opts.tried.has(p.id));
 
   let until: number | null = null;
   for (const p of candidates) {
-    const state = stateOf(p, u, now, opts.invalid, opts.needsVision);
+    const state = stateOf(p, u, now, opts.invalid, opts.needsVision, opts.privacyGuard);
     if (state.ok) return { provider: p };
     if (state.until !== null && (until === null || state.until < until)) until = state.until;
   }
   return { provider: null, until };
+}
+
+// Used by the router panels to decide whether to show the privacy tooltip on an otherwise-blocked provider.
+export function isPrivacyBlocked(p: ProviderView, u: Usage, now: number, invalid: Set<string>, privacyGuard: boolean): boolean {
+  const s = stateOf(p, u, now, invalid, undefined, privacyGuard);
+  return !s.ok && s.blocked === "privacy";
 }
 
 export function recordSend(u: Usage, id: string, now: number): Usage {

@@ -17,6 +17,8 @@ export type ProviderView = {
   native_tools: boolean;
   note: string;
   vision_model: string | null;
+  trains_on_data: boolean;
+  privacy_note: string;
 };
 
 export type ConfigView = { providers: ProviderView[] };
@@ -31,11 +33,22 @@ export type ProviderPatch = {
   monthly?: number | null;
   native_tools?: boolean;
   vision_model?: string | null;
+  trains_on_data?: boolean;
 };
 
 export type TestResult = { ok: boolean; status: number; latency_ms: number; message: string };
 
-export type ChatResult = { status: number; retry_after_s: number | null; error: string | null };
+export type ChatResult = { status: number; retry_after_s: number | null; error: string | null; redacted: number };
+
+export type PrivacySettings = { guard: boolean };
+
+export function privacyGet(): Promise<PrivacySettings> {
+  return invoke("privacy_get", {});
+}
+
+export function privacySet(guard: boolean): Promise<PrivacySettings> {
+  return invoke("privacy_set", { guard });
+}
 
 export type LlmEvent = { event: "chunk"; data: { data: unknown } } | { event: "done" };
 
@@ -141,6 +154,8 @@ export type ChatMessage = {
   tool?: ToolCard;
   // true for a plan-mode final answer, so it can show Approve plan / Edit plan
   plan?: boolean;
+  // secrets replaced with [REDACTED:<kind>] before this message's request was sent
+  redacted?: number;
 };
 
 export type Session = {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft } from "lucide-react";
 import { PermissionsSection } from "@/features/settings/PermissionsSection";
+import { PrivacySection } from "@/features/settings/PrivacySection";
 import { ProvidersSection } from "@/features/providers/ProvidersSection";
 import { RouterSection } from "@/features/router/RouterSection";
 import { SkillsSection } from "@/features/skills/SkillsSection";
@@ -9,6 +10,7 @@ const NAV = [
   { id: "providers", label: "Providers & keys" },
   { id: "router", label: "Router" },
   { id: "permissions", label: "Permissions" },
+  { id: "privacy", label: "Privacy" },
   { id: "skills", label: "Skills & commands" },
 ];
 
@@ -54,6 +56,7 @@ export function SettingsPage({ section, onBack }: Props) {
           {active === "providers" && <ProvidersSection />}
           {active === "router" && <RouterSection onNavigate={setActive} />}
           {active === "permissions" && <PermissionsSection />}
+          {active === "privacy" && <PrivacySection />}
           {active === "skills" && <SkillsSection />}
         </div>
       </div>

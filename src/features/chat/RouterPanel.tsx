@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { dayKey, stateOf, type Usage } from "@/features/router/router";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { dayKey, isPrivacyBlocked, stateOf, type Usage } from "@/features/router/router";
 import type { ProviderView } from "@/lib/tauri";
 
 function formatMmSs(ms: number): string {
@@ -7,9 +8,9 @@ function formatMmSs(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function stateText(p: ProviderView, usage: Usage, now: number, invalid: Set<string>, activeId: string | null): string {
+function stateText(p: ProviderView, usage: Usage, now: number, invalid: Set<string>, activeId: string | null, privacyGuard: boolean): string {
   if (p.id === activeId) return "active";
-  const s = stateOf(p, usage, now, invalid);
+  const s = stateOf(p, usage, now, invalid, undefined, privacyGuard);
   if (s.ok) return "ready";
   switch (s.blocked) {
     case "cooldown":
@@ -28,12 +29,14 @@ function stateText(p: ProviderView, usage: Usage, now: number, invalid: Set<stri
       return "off";
     case "no_vision":
       return "no image model";
+    case "privacy":
+      return "blocked · privacy";
   }
 }
 
-function stateColor(p: ProviderView, usage: Usage, now: number, invalid: Set<string>, activeId: string | null): string {
+function stateColor(p: ProviderView, usage: Usage, now: number, invalid: Set<string>, activeId: string | null, privacyGuard: boolean): string {
   if (p.id === activeId) return "text-success";
-  const s = stateOf(p, usage, now, invalid);
+  const s = stateOf(p, usage, now, invalid, undefined, privacyGuard);
   if (s.ok) return "text-muted-foreground";
   if (s.blocked === "cooldown") return "text-warning";
   if (s.blocked === "invalid_key") return "text-destructive";
@@ -46,9 +49,10 @@ type Props = {
   invalid: Set<string>;
   activeId: string | null;
   lastSwitch: { from: string; reason: string; at: number } | null;
+  privacyGuard: boolean;
 };
 
-export function RouterPanel({ providers, usage, invalid, activeId, lastSwitch }: Props) {
+export function RouterPanel({ providers, usage, invalid, activeId, lastSwitch, privacyGuard }: Props) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -82,9 +86,22 @@ export function RouterPanel({ providers, usage, invalid, activeId, lastSwitch }:
               <span className="truncate text-sm font-semibold">{p.name}</span>
               <span className="truncate font-mono text-xs text-muted-foreground">{p.model}</span>
             </span>
-            <span className={`shrink-0 text-xs ${stateColor(p, usage, now, invalid, activeId)}`}>
-              {stateText(p, usage, now, invalid, activeId)}
-            </span>
+            {isPrivacyBlocked(p, usage, now, invalid, privacyGuard) ? (
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className={`shrink-0 text-xs ${stateColor(p, usage, now, invalid, activeId, privacyGuard)}`}>
+                      {stateText(p, usage, now, invalid, activeId, privacyGuard)}
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{p.privacy_note}</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : (
+              <span className={`shrink-0 text-xs ${stateColor(p, usage, now, invalid, activeId, privacyGuard)}`}>
+                {stateText(p, usage, now, invalid, activeId, privacyGuard)}
+              </span>
+            )}
           </li>
         ))}
       </ol>

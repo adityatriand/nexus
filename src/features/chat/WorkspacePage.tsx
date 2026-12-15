@@ -24,6 +24,7 @@ import {
   contextSet,
   llmCancel,
   permsGet,
+  privacyGet,
   projectOpen,
   sessionDelete,
   sessionLoad,
@@ -59,6 +60,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   const { state, dispatch } = useChatStore();
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [usage, setUsage] = useState<Usage>({});
+  const [privacyGuard, setPrivacyGuard] = useState(true);
   // sendWithFallback mutates this set as it walks the chain; invalidView is the read-only copy the UI renders from
   const invalidRef = useRef<Set<string>>(new Set());
   const [invalidView, setInvalidView] = useState<Set<string>>(new Set());
@@ -101,6 +103,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     sessionsList().then((s) => dispatch({ type: "sessions", sessions: s }));
     usageLoad().then((u) => setUsage(u as Usage));
     permsGet().then((p) => setCommandAllowlist(p.command_allowlist));
+    privacyGet().then((p) => setPrivacyGuard(p.guard));
     loadSkills();
   }, [dispatch, loadSkills]);
 
@@ -349,6 +352,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         usage,
         invalid: invalidRef.current,
         pinned: currentRef.current?.pinned_provider ?? null,
+        privacyGuard,
         project: activeProject,
         history,
         skills: skills.skills,
@@ -405,7 +409,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       await persistSession();
       await runAgentAndCheck([...base, followup], activeProject, sessionId, round + 1);
     },
-    [commandAllowlist, dispatch, persistSession, providers, requestApproval, runCheckCard, skills.skills, usage, refreshChanges],
+    [commandAllowlist, dispatch, persistSession, privacyGuard, providers, requestApproval, runCheckCard, skills.skills, usage, refreshChanges],
   );
 
   const handleSend = useCallback(
@@ -470,7 +474,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   }, []);
 
   const noneAvailable =
-    state.current && pick(providers, usage, Date.now(), { invalid: invalidView, tried: new Set(), pinned: state.current.pinned_provider });
+    state.current &&
+    pick(providers, usage, Date.now(), { invalid: invalidView, tried: new Set(), pinned: state.current.pinned_provider, privacyGuard });
 
   return (
     <div className="flex h-full w-full">
@@ -610,7 +615,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       </div>
 
       <aside className="hidden shrink-0 border-l border-border bg-card xl:block xl:w-72">
-        <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} />
+        <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} privacyGuard={privacyGuard} />
       </aside>
 
       <Sheet open={routerOpen} onOpenChange={setRouterOpen}>
@@ -618,7 +623,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
           <SheetHeader className="sr-only">
             <SheetTitle>Router</SheetTitle>
           </SheetHeader>
-          <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} />
+          <RouterPanel providers={providers} usage={usage} invalid={invalidView} activeId={activeId} lastSwitch={lastSwitch} privacyGuard={privacyGuard} />
         </SheetContent>
       </Sheet>
 

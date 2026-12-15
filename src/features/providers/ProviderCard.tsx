@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, GripVertical } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ProviderPatch, ProviderView, TestResult } from "@/lib/tauri";
 import { llmModels, llmTest } from "@/lib/tauri";
 
@@ -159,7 +161,19 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
         </button>
 
         <div className="flex w-44 shrink-0 flex-col">
-          <span className="text-sm font-semibold">{provider.name}</span>
+          <span className="flex items-center gap-1.5">
+            <span className="text-sm font-semibold">{provider.name}</span>
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Badge variant="outline" className={provider.trains_on_data ? "text-warning" : "text-success"}>
+                    {provider.trains_on_data ? "may train" : "private"}
+                  </Badge>
+                </TooltipTrigger>
+                <TooltipContent>{provider.privacy_note}</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          </span>
           <span className="text-xs text-muted-foreground">{provider.note}</span>
         </div>
 

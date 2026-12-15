@@ -23,7 +23,7 @@ export type SendMessage = {
 export type ToolCall = { id: string; name: string; args: string };
 
 export type SendResult =
-  | { ok: true; provider: string; model: string; ttftMs: number | null; toolCalls: ToolCall[] }
+  | { ok: true; provider: string; model: string; ttftMs: number | null; toolCalls: ToolCall[]; redacted: number }
   | { ok: false; cancelled: true }
   | { ok: false; cancelled: false; until: number | null };
 
@@ -53,6 +53,7 @@ export async function sendWithFallback(opts: {
   invalid: Set<string>;
   pinned: string | null;
   needsVision?: boolean;
+  privacyGuard: boolean;
   exclude?: Set<string>;
   buildBody: (provider: ProviderView) => ChatBody;
   onText: (delta: string) => void;
@@ -78,7 +79,7 @@ export async function sendWithFallback(opts: {
     // Stop pressed between attempts has no live request to cancel, so check before starting the next one
     if (opts.isCancelled()) return { ok: false, cancelled: true };
     const now = Date.now();
-    const choice = pick(providers, usage, now, { invalid, tried, pinned, needsVision: opts.needsVision });
+    const choice = pick(providers, usage, now, { invalid, tried, pinned, needsVision: opts.needsVision, privacyGuard: opts.privacyGuard });
     if (choice.provider === null) return { ok: false, cancelled: false, until: choice.until };
     const provider = choice.provider;
 
@@ -113,6 +114,13 @@ export async function sendWithFallback(opts: {
       }
     };
 
+    // stale router state let a privacy-blocked provider through; Rust already refused it — skip silently, like a pick miss
+    if (res.status === 451) {
+      tried.add(provider.id);
+      await logAttempt(false);
+      continue;
+    }
+
     if (outcome === "ok") {
       await saveUsage(recordResult(usage, provider.id, res.status, res.retry_after_s, nowAfter));
       await logAttempt(true);
@@ -134,6 +142,7 @@ export async function sendWithFallback(opts: {
         model: provider.model,
         ttftMs: firstTokenAt !== null ? firstTokenAt - start : null,
         toolCalls,
+        redacted: res.redacted,
       };
     }
     if (outcome === "cancelled") return { ok: false, cancelled: true };
