@@ -9,6 +9,22 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 static LOGIN_PATH: OnceLock<Option<String>> = OnceLock::new();
 
 /// GUI apps launched from Finder get a minimal PATH; ask the user's login shell for the real one, once.
+fn user_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/zsh".to_string())
+}
+
+/// Each command is a fresh shell, so a project's `.nvmrc` is applied on every run (when nvm is installed).
+pub fn with_project_node(root: &Path, command: &str) -> String {
+    if root.join(".nvmrc").is_file() {
+        format!("command -v nvm >/dev/null 2>&1 && nvm use >/dev/null 2>&1; {command}")
+    } else {
+        command.to_string()
+    }
+}
+
 pub fn login_path() -> Option<String> {
     LOGIN_PATH.get_or_init(compute_login_path).clone()
 }
@@ -70,9 +86,11 @@ pub async fn run(
 ) -> Result<CmdResult, String> {
     let timeout = std::time::Duration::from_secs(timeout_s.clamp(1, 600));
 
-    let mut cmd = tokio::process::Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg(command)
+    // The user's shell loaded like their terminal (-i reads ~/.zshrc) so nvm/pyenv/rbenv shell functions exist
+    let mut cmd = tokio::process::Command::new(user_shell());
+    cmd.arg("-ilc")
+        .arg(with_project_node(root, command))
+        .env("POWERLEVEL9K_INSTANT_PROMPT", "off")
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -161,6 +179,16 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvmrc_prefixes_nvm_use() {
+        let dir = std::env::temp_dir().join(format!("nexus-nvmrc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(with_project_node(&dir, "npm test"), "npm test");
+        std::fs::write(dir.join(".nvmrc"), "22.20").unwrap();
+        assert!(with_project_node(&dir, "npm test").ends_with("; npm test"));
+        assert!(with_project_node(&dir, "npm test").contains("nvm use"));
+    }
 
     #[tokio::test]
     async fn steady_output_still_times_out() {
