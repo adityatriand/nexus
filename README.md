@@ -15,7 +15,7 @@ Reads your repo, proposes edits and commands you allow or deny, and switches bet
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178c6?logo=typescript&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)
 
-[Why](#why-nexus) · [Providers](#providers) · [Features](#features) · [Getting started](#getting-started) · [Development](#development) · [Architecture](#architecture)
+[Why](#why-nexus) · [Providers](#providers) · [Features](#features) · [Getting started](#getting-started) · [Development](#development) · [Release](#release) · [Architecture](#architecture)
 
 </div>
 
@@ -59,10 +59,10 @@ Any other OpenAI-compatible endpoint can be added under **Providers › Add cust
 ### Providers & router
 | | |
 | :-- | :-- |
-| **Keys** | Enter in Settings or import once from a `.env` file; stored owner-only, masked in the UI, never sent to the webview |
+| **Keys** | Several keys per provider. Enter them in Settings or import one from a `.env` file; stored owner-only, masked in the UI, never sent to the webview |
 | **Test & models** | One-click check per provider (connected / invalid key / rate-limited), live model list, reorder the chain |
 | **Stream test** | Streams a reply from any provider with time to first token; Stop cancels mid-stream |
-| **Fallback** | Ordered chain; falls back on 429, 5xx, timeout or broken tool call; cooldown from `Retry-After`, else 60 s doubling to 10 min |
+| **Fallback** | On a rate limit, try the next key for that model, then the provider's other free models, then the next provider. A 5xx or timeout skips the provider. Cooldown from `Retry-After`, else 60 s doubling to 10 min |
 | **Budgets** | Per-provider RPM, daily and monthly counters; a provider over its limit is skipped until reset |
 | **Router panel** | Chain state, last fallback and why, today's requests and fallbacks |
 | **Custom providers** | Any OpenAI-compatible endpoint (https, or `http://localhost` for Ollama / LM Studio) joins the chain like a built-in |
@@ -105,6 +105,11 @@ pnpm tauri dev
 | `NEXUS_ENV=~/.llm.env cargo test live_providers -- --ignored --nocapture` | (in `src-tauri/`) live check of every provider with a key: Test, models, streaming. Prints statuses only, never keys. `NEXUS_CF_ACCOUNT=<id>` adds the Cloudflare account ID |
 | `pnpm tauri build --bundles dmg` | Release DMG in `src-tauri/target/release/bundle/dmg/` |
 | `pnpm tauri icon <svg>` | Regenerate app icons |
+| `pnpm clean` | Delete build output, `node_modules`, the Cargo target, and unused pnpm packages |
+| `pnpm release` | Bump, commit, push, build the Apple Silicon DMG, upload it to Drive, then clean |
+| `pnpm release --manual` | Same through the build, then copy `Nexus-macos-aarch64.dmg` into `~/Downloads` |
+| `pnpm release --finish` | After that Drive file is replaced: write `version.txt`, then delete the build output |
+| `pnpm release minor` | Bump the minor (or `major`) instead of the patch |
 
 <details>
 <summary><b>Gotchas worth knowing</b></summary>
@@ -116,6 +121,18 @@ pnpm tauri dev
 - **Streaming:** SSE bytes are buffered and decoded per whole line, so multi-byte characters split across network chunks stay intact.
 
 </details>
+
+## Release
+
+`pnpm release` bumps the version, commits, pushes, and builds the Apple Silicon DMG. The bump writes the same number into `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and the README badge.
+
+The upload uses rclone (`brew install rclone`), signed in once on this Mac as the remote `nexus`, rooted at the shared Drive folder **Nexus updates**. `pnpm release` overwrites `Nexus-macos-aarch64.dmg` and `version.txt` in that folder, so it stays one build in size and nothing is stored in the git repo. Replace the Drive file in place. A second copy gets a new id and breaks updates.
+
+`--manual` leaves `version.txt` unchanged until `pnpm release --finish`, so installed apps are not offered the new version before the file exists.
+
+Settings → About → Check for updates downloads that build, replaces `/Applications/Nexus.app`, runs `xattr -cr`, and reopens the app.
+
+`pnpm release` finishes by running `pnpm clean`. That removes `node_modules`, `dist`, `release/`, `src-tauri/target`, the downloaded update, and the DMG copy in Downloads, then prunes pnpm packages no other project still uses. Keys and sessions stay in `~/Library/Application Support/com.nexus.app`. `pnpm install` restores dependencies.
 
 ## Architecture
 

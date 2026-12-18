@@ -142,7 +142,7 @@ export function ProvidersSection() {
         )}
 
         <p className="text-xs text-muted-foreground">
-          Drag rows to change the fallback order. Any OpenAI-compatible endpoint can be added as a custom provider.
+            Drag rows to change the fallback order. Each provider can hold several keys. A rate limit tries the next key, then another free model, then the next provider.
         </p>
         <div>
           <Button type="button" variant="outline" className="h-10" onClick={() => setAddOpen(true)}>

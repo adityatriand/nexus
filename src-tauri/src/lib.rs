@@ -5,6 +5,7 @@ mod import;
 mod llm;
 mod skills;
 mod store;
+mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -534,22 +535,28 @@ async fn llm_chat(
     request_id: String,
     provider_id: String,
     body: serde_json::Value,
+    key_index: Option<usize>,
     on_event: tauri::ipc::Channel<llm::LlmEvent>,
     state: tauri::State<'_, AppState>,
 ) -> Result<llm::ChatResult, String> {
     let (provider, guard, extra_keys) = {
         let cfg = state.config.lock().unwrap();
-        let provider = cfg
+        let mut provider = cfg
             .providers
             .iter()
             .find(|p| p.id == provider_id)
             .cloned()
             .ok_or_else(|| "unknown provider".to_string())?;
+        let keys = config::provider_keys(&provider);
+        let index = key_index.unwrap_or(0);
+        provider.api_key = keys
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("No API key for {}", provider.name))?;
         let extra_keys = cfg
             .providers
             .iter()
-            .filter(|p| !p.api_key.is_empty())
-            .map(|p| p.api_key.clone())
+            .flat_map(config::provider_keys)
             .collect();
         // the open project's override wins over the global switch
         let root = project_key(&state);
@@ -689,6 +696,8 @@ pub fn run() {
             skills_config_set,
             import_list,
             import_read,
+            update::check_update,
+            update::install_update,
             context_get,
             context_set,
         ])

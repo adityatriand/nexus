@@ -424,18 +424,19 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
         content += delta;
         dispatch({ type: "appendText", id: assistantId, delta });
       },
-      onAttempt: (provider) => opts.onStatus(`thinking with ${provider.name}`),
+      onAttempt: (provider, model) => opts.onStatus(`thinking with ${provider.name} · ${model}`),
       onSwitch: (sw) => {
         content = "";
         const providerId = opts.providers.find((p) => p.name === sw.from)?.id;
-        if (providerId && !excluded.has(providerId)) {
+        // rotating to another key or free model on the same provider is not a provider failure
+        if (providerId && !sw.sameProvider && !excluded.has(providerId)) {
           const count = (providerFailCount.get(providerId) ?? 0) + 1;
           providerFailCount.set(providerId, count);
           if (/too large/i.test(sw.reason) || count >= 3) excluded.add(providerId);
         }
-        // show each provider's failure once per run — it fails the same way on every retry otherwise
-        if (!shownSwitchNotes.has(sw.from)) {
-          shownSwitchNotes.add(sw.from);
+        const noteKey = `${sw.from}→${sw.to}`;
+        if (!shownSwitchNotes.has(noteKey)) {
+          shownSwitchNotes.add(noteKey);
           switches.push(sw);
           dispatch({ type: "addSwitch", id: assistantId, sw });
           opts.onSwitch(sw);

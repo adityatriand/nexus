@@ -85,6 +85,8 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
   const [expanded, setExpanded] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [keyInput, setKeyInput] = useState("");
+  const [extraKey, setExtraKey] = useState("");
+  const [modelInput, setModelInput] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
@@ -97,9 +99,24 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
     setKeyInput("");
   };
 
+  const addExtraKey = async () => {
+    const trimmed = extraKey.trim();
+    if (!trimmed) return;
+    await onPatch({ add_key: trimmed });
+    setExtraKey("");
+  };
+
+  const addFallbackModel = async () => {
+    const trimmed = modelInput.trim();
+    if (!trimmed) return;
+    await onPatch({ add_model: trimmed });
+    setModelInput("");
+  };
+
   const clearKey = async () => {
     setKeyInput("");
-    await onPatch({ api_key: "" });
+    setExtraKey("");
+    await onPatch({ clear_keys: true });
   };
 
   const loadModels = async () => {
@@ -179,7 +196,7 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
 
         <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
           <Label htmlFor={`${provider.id}-key`} className="text-xs text-muted-foreground">
-            API key
+            API keys
           </Label>
           <Input
             id={`${provider.id}-key`}
@@ -193,6 +210,30 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
               if (e.key === "Enter") saveKey();
             }}
           />
+          {provider.key_hints.slice(1).map((hint, index) => (
+            <div key={`${hint}-${index}`} className="flex items-center justify-between gap-2">
+              <span className="truncate font-mono text-xs text-muted-foreground">{hint}</span>
+              <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => void onPatch({ remove_key: index + 1 })}>
+                Remove
+              </Button>
+            </div>
+          ))}
+          <div className="flex gap-2">
+            <Input
+              id={`${provider.id}-extra-key`}
+              type="password"
+              className="h-9 font-mono text-sm"
+              placeholder="Add another API key"
+              value={extraKey}
+              onChange={(e) => setExtraKey(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void addExtraKey();
+              }}
+            />
+            <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" onClick={() => void addExtraKey()}>
+              Add
+            </Button>
+          </div>
         </div>
 
         <div className="flex w-60 shrink-0 flex-col gap-1">
@@ -275,6 +316,40 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
                 />
                 <p className="text-xs text-muted-foreground">Used for messages with images</p>
               </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs text-muted-foreground">
+                  If the coding model is rate-limited, Nexus tries these free models on this provider, then your other keys, then the next provider.
+                </span>
+                <ul className="flex flex-col gap-1">
+                  {provider.free_models.map((model) => (
+                    <li key={model} className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-xs">{model}</span>
+                      {provider.fallback_models.includes(model) ? (
+                        <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => void onPatch({ remove_model: model })}>
+                          Remove
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">{model === provider.model ? "selected" : "free"}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex gap-2">
+                  <Input
+                    id={`${provider.id}-fallback-model`}
+                    className="h-9 font-mono text-sm"
+                    placeholder="Add a free model id"
+                    value={modelInput}
+                    onChange={(e) => setModelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void addFallbackModel();
+                    }}
+                  />
+                  <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" onClick={() => void addFallbackModel()}>
+                    Add
+                  </Button>
+                </div>
+              </div>
               <div className="flex gap-2">
                 <RateLimitField
                   id={`${provider.id}-rpm`}
@@ -296,7 +371,7 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
           <div className="flex justify-end gap-2">
             {provider.has_key && (
               <Button type="button" variant="outline" size="sm" className="h-9" onClick={clearKey}>
-                Clear key
+                {provider.key_count > 1 ? "Clear keys" : "Clear key"}
               </Button>
             )}
             {provider.id.startsWith("custom-") && (

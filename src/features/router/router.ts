@@ -89,22 +89,139 @@ export function stateOf(
   return { ok: true };
 }
 
+export type SlotChoice = { provider: ProviderView; keyIndex: number; model: string };
+
+export function keyCount(p: ProviderView): number {
+  if (typeof p.key_count === "number") return p.key_count;
+  return p.has_key ? 1 : 0;
+}
+
+export function budgetKey(providerId: string, keyIndex: number): string {
+  return `${providerId}#key${keyIndex}`;
+}
+
+export function slotKey(providerId: string, keyIndex: number, model: string): string {
+  return `${providerId}#key${keyIndex}#${model}`;
+}
+
+export function modelKey(providerId: string, model: string): string {
+  return `${providerId}#model#${model}`;
+}
+
+// Selected model first, then the provider's other free models. Vision requests stay on the image model.
+export function modelsToTry(p: ProviderView, needsVision?: boolean): string[] {
+  if (needsVision) return p.vision_model ? [p.vision_model] : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const model of [p.model, ...(p.free_models ?? [])]) {
+    const trimmed = model.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.length > 0 ? out : [p.model];
+}
+
+function bucket(u: Usage, id: string): ProviderUsage {
+  return u[id] ?? freshUsage();
+}
+
+// Limits are counted per key. A 429 cools one key+model; a 5xx cools the whole provider; a 404 cools that model.
+export function slotState(
+  p: ProviderView,
+  u: Usage,
+  now: number,
+  invalid: Set<string>,
+  keyIndex: number,
+  model: string,
+  needsVision?: boolean,
+  privacyGuard?: boolean,
+): { ok: true } | { ok: false; blocked: Blocked; until: number | null } {
+  if (invalid.has(p.id) || invalid.has(budgetKey(p.id, keyIndex))) return { ok: false, blocked: "invalid_key", until: null };
+  const structural = stateOf({ ...p, rpm: null, daily: null, monthly: null }, {}, now, new Set(), needsVision, privacyGuard);
+  if (!structural.ok) return structural;
+
+  const providerUsage = bucket(u, p.id);
+  if (now < providerUsage.cooldownUntil) return { ok: false, blocked: "cooldown", until: providerUsage.cooldownUntil };
+  const modelUsage = bucket(u, modelKey(p.id, model));
+  if (now < modelUsage.cooldownUntil) return { ok: false, blocked: "cooldown", until: modelUsage.cooldownUntil };
+  const one = bucket(u, slotKey(p.id, keyIndex, model));
+  if (now < one.cooldownUntil) return { ok: false, blocked: "cooldown", until: one.cooldownUntil };
+
+  const pu = bucket(u, budgetKey(p.id, keyIndex));
+  if (p.rpm !== null) {
+    const recentInWindow = pu.recent.filter((t) => t > now - RPM_WINDOW_MS);
+    if (recentInWindow.length >= p.rpm) {
+      return { ok: false, blocked: "rpm", until: Math.min(...recentInWindow) + RPM_WINDOW_MS };
+    }
+  }
+  const dk = dayKey(p.id, now);
+  const dayCount = pu.day === dk ? pu.dayCount : 0;
+  if (p.daily !== null && dayCount >= p.daily) return { ok: false, blocked: "daily", until: startOfNextDay(p.id, now) };
+  const mk = monthKey(now);
+  const monthCount = pu.month === mk ? pu.monthCount : 0;
+  if (p.monthly !== null && monthCount >= p.monthly) return { ok: false, blocked: "monthly", until: startOfNextMonth(now) };
+  return { ok: true };
+}
+
 export function pick(
   providers: ProviderView[],
   u: Usage,
   now: number,
   opts: { invalid: Set<string>; tried: Set<string>; pinned?: string | null; needsVision?: boolean; privacyGuard?: boolean },
-): { provider: ProviderView } | { provider: null; until: number | null } {
-  // tried applies to a pinned provider too, so an error without a cooldown (e.g. 400) can't loop forever
+): SlotChoice | { provider: null; until: number | null } {
+  // tried applies to a pinned provider too, so an error without a cooldown (e.g. 400) can't loop forever.
+  // A provider id in `tried` skips every key and model; a slot id skips just that pair.
   const candidates = providers.filter((p) => (opts.pinned ? p.id === opts.pinned : true) && !opts.tried.has(p.id));
 
   let until: number | null = null;
-  for (const p of candidates) {
-    const state = stateOf(p, u, now, opts.invalid, opts.needsVision, opts.privacyGuard);
-    if (state.ok) return { provider: p };
+  const note = (state: { ok: false; blocked: Blocked; until: number | null }) => {
     if (state.until !== null && (until === null || state.until < until)) until = state.until;
+  };
+  for (const p of candidates) {
+    const models = modelsToTry(p, opts.needsVision);
+    const keys = keyCount(p);
+    if (keys === 0 || models.length === 0) {
+      const state = stateOf(p, u, now, opts.invalid, opts.needsVision, opts.privacyGuard);
+      if (!state.ok) note(state);
+      continue;
+    }
+    // Preferred model across every key, then the next free model. A rate limit on one pair does not cool the rest.
+    for (const model of models) {
+      for (let keyIndex = 0; keyIndex < keys; keyIndex++) {
+        if (opts.tried.has(slotKey(p.id, keyIndex, model)) || opts.tried.has(budgetKey(p.id, keyIndex))) continue;
+        const state = slotState(p, u, now, opts.invalid, keyIndex, model, opts.needsVision, opts.privacyGuard);
+        if (state.ok) return { provider: p, keyIndex, model };
+        note(state);
+      }
+    }
   }
   return { provider: null, until };
+}
+
+// What the router panel shows: ready when any key and free model can still take a request.
+export function chainState(
+  p: ProviderView,
+  u: Usage,
+  now: number,
+  invalid: Set<string>,
+  needsVision?: boolean,
+  privacyGuard?: boolean,
+): { ok: true } | { ok: false; blocked: Blocked; until: number | null } {
+  const choice = pick([p], u, now, { invalid, tried: new Set(), needsVision, privacyGuard });
+  if (choice.provider) return { ok: true };
+  const models = modelsToTry(p, needsVision);
+  const keys = keyCount(p);
+  if (keys === 0 || models.length === 0) return stateOf(p, u, now, invalid, needsVision, privacyGuard);
+  let best: { ok: false; blocked: Blocked; until: number | null } | null = null;
+  for (const model of models) {
+    for (let keyIndex = 0; keyIndex < keys; keyIndex++) {
+      const state = slotState(p, u, now, invalid, keyIndex, model, needsVision, privacyGuard);
+      if (state.ok) return state;
+      if (!best || (state.until !== null && (best.until === null || state.until < best.until))) best = state;
+    }
+  }
+  return best ?? { ok: false, blocked: "cooldown", until: choice.until };
 }
 
 // Used by the router panels to decide whether to show the privacy tooltip on an otherwise-blocked provider.
@@ -115,7 +232,8 @@ export function isPrivacyBlocked(p: ProviderView, u: Usage, now: number, invalid
 
 export function recordSend(u: Usage, id: string, now: number): Usage {
   const pu = u[id] ?? freshUsage();
-  const dk = dayKey(id, now);
+  // budget ids look like "cloudflare#key0"; the day boundary still belongs to the provider
+  const dk = dayKey(id.split("#")[0], now);
   const mk = monthKey(now);
   const recent = [...pu.recent.filter((t) => t > now - RPM_WINDOW_MS), now];
   return {

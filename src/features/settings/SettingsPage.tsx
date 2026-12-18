@@ -4,6 +4,7 @@ import { PermissionsSection } from "@/features/settings/PermissionsSection";
 import { PrivacySection } from "@/features/settings/PrivacySection";
 import { ProvidersSection } from "@/features/providers/ProvidersSection";
 import { RouterSection } from "@/features/router/RouterSection";
+import { AboutSection } from "@/features/settings/AboutSection";
 import { SkillsSection } from "@/features/skills/SkillsSection";
 
 const NAV = [
@@ -12,6 +13,7 @@ const NAV = [
   { id: "permissions", label: "Permissions" },
   { id: "privacy", label: "Privacy" },
   { id: "skills", label: "Skills & commands" },
+  { id: "about", label: "About" },
 ];
 
 type Props = { section?: string; onBack: () => void; project: { name: string; root: string } | null };
@@ -58,6 +60,7 @@ export function SettingsPage({ section, onBack, project }: Props) {
           {active === "permissions" && <PermissionsSection />}
           {active === "privacy" && <PrivacySection project={project} />}
           {active === "skills" && <SkillsSection />}
+          {active === "about" && <AboutSection />}
         </div>
       </div>
     </div>

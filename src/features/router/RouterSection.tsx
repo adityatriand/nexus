@@ -2,15 +2,15 @@ import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { isPrivacyBlocked, stateOf, type Usage } from "@/features/router/router";
+import { chainState, isPrivacyBlocked, type Usage } from "@/features/router/router";
 import { UsageChart } from "@/features/router/UsageChart";
 import type { ConfigView, DayStat, ProviderView } from "@/lib/tauri";
 import { configGet, privacyGet, routerStats, usageLoad } from "@/lib/tauri";
 
 const RULES = [
-  { title: "Fall back on", body: "429 rate limit, 5xx, timeout over 30 s, broken tool call (after one repair try)" },
-  { title: "Cooldown", body: "Use the provider's Retry-After; else 60 s, doubling up to 10 min" },
-  { title: "Daily budget", body: "Counts requests per provider and skips one that reached its daily limit" },
+  { title: "Fall back on", body: "429 tries the next key, then another free model on that provider, then the next provider. 5xx and timeouts skip the provider." },
+  { title: "Cooldown", body: "A rate limit cools that key and model only. Use Retry-After; else 60 s, doubling up to 10 min" },
+  { title: "Daily budget", body: "Counts requests per key and skips a key that reached its limit. The other keys keep going." },
 ];
 
 function formatMmSs(ms: number): string {
@@ -20,7 +20,7 @@ function formatMmSs(ms: number): string {
 
 // Settings has no runtime "invalid key" tracking (that lives in the chat session), so it only reads config + saved usage.
 function stateInfo(p: ProviderView, usage: Usage, now: number, privacyGuard: boolean): { text: string; className: string } {
-  const s = stateOf(p, usage, now, new Set(), undefined, privacyGuard);
+  const s = chainState(p, usage, now, new Set(), undefined, privacyGuard);
   if (s.ok) return { text: "ready", className: "text-success" };
   switch (s.blocked) {
     case "cooldown":
@@ -82,7 +82,7 @@ export function RouterSection({ onNavigate }: Props) {
       <header className="flex flex-col gap-1">
         <h1 className="font-display text-2xl font-semibold">Router</h1>
         <p className="text-sm text-muted-foreground">
-          Nexus sends each request to the first ready provider in this order, and falls back on failure.
+          Nexus sends each request to the first ready key and model, then the next free model on that provider, then the next provider.
         </p>
       </header>
 

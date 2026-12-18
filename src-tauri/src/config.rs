@@ -29,6 +29,12 @@ pub struct ProviderConfig {
     pub vision_model: Option<String>, // model used when a request carries images; None = no image input
     #[serde(default)]
     pub extra_models: Vec<String>, // free models a provider's /models doesn't list
+    // more keys for the same provider; the router tries these after api_key
+    #[serde(default)]
+    pub extra_keys: Vec<String>,
+    // extra model ids to try when the selected model is rate-limited
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
@@ -118,6 +124,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             native_tools: true,
             vision_model: None,
             extra_models: vec![],
+            extra_keys: vec![],
+            fallback_models: vec![],
             note: "Free · per-model limits".to_string(),
             trains_on_data: false, // overwritten by with_default_privacy
             privacy_note: String::new(),
@@ -138,6 +146,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             native_tools: true,
             vision_model: None,
             extra_models: vec![],
+            extra_keys: vec![],
+            fallback_models: vec![],
             note: "Free · 10k neurons/day · needs account ID".to_string(),
             trains_on_data: false,
             privacy_note: String::new(),
@@ -157,6 +167,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             native_tools: true,
             vision_model: None,
             extra_models: vec![],
+            extra_keys: vec![],
+            fallback_models: vec![],
             note: "AI Studio free tier".to_string(),
             trains_on_data: false,
             privacy_note: String::new(),
@@ -176,6 +188,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             native_tools: true,
             vision_model: None,
             extra_models: vec!["glm-4.7-flash".to_string(), "glm-4.5-flash".to_string()],
+            extra_keys: vec![],
+            fallback_models: vec![],
             note: "Only *-flash models are free".to_string(),
             trains_on_data: false,
             privacy_note: String::new(),
@@ -195,6 +209,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             native_tools: true,
             vision_model: None,
             extra_models: vec![],
+            extra_keys: vec![],
+            fallback_models: vec![],
             note: "Trial key · 1,000 calls/month".to_string(),
             trains_on_data: false,
             privacy_note: String::new(),
@@ -369,7 +385,11 @@ pub struct ProviderView {
     pub enabled: bool,
     pub has_key: bool,
     pub key_hint: Option<String>,
+    pub key_count: usize,
+    pub key_hints: Vec<String>,
     pub model: String,
+    pub free_models: Vec<String>,
+    pub fallback_models: Vec<String>,
     pub account_id: Option<String>,
     pub needs_account_id: bool,
     pub rpm: Option<u32>,
@@ -386,6 +406,67 @@ pub struct ProviderView {
 #[derive(Serialize)]
 pub struct ConfigView {
     pub providers: Vec<ProviderView>,
+}
+
+/// Non-empty keys in try order: the primary key, then extras, duplicates dropped.
+pub fn provider_keys(p: &ProviderConfig) -> Vec<String> {
+    let mut keys = Vec::new();
+    for key in std::iter::once(p.api_key.as_str()).chain(p.extra_keys.iter().map(String::as_str)) {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() && !keys.iter().any(|k: &String| k == trimmed) {
+            keys.push(trimmed.to_string());
+        }
+    }
+    keys
+}
+
+fn set_keys(p: &mut ProviderConfig, keys: Vec<String>) {
+    let mut unique = Vec::new();
+    for key in keys {
+        let trimmed = key.trim().to_string();
+        if !trimmed.is_empty() && !unique.contains(&trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    p.api_key = unique.first().cloned().unwrap_or_default();
+    p.extra_keys = unique.into_iter().skip(1).collect();
+}
+
+/// Free chat models the router may try after the selected one is rate-limited.
+/// Only ids already verified in this app; add more with fallback_models.
+fn default_free_models(id: &str) -> Vec<String> {
+    match id {
+        "groq" => vec!["openai/gpt-oss-120b".to_string()],
+        "cloudflare" => vec!["@cf/openai/gpt-oss-120b".to_string()],
+        "gemini" => vec![
+            "gemini-3.5-flash".to_string(),
+            "gemini-3.5-flash-lite".to_string(),
+        ],
+        "zai" => vec!["glm-4.7-flash".to_string(), "glm-4.5-flash".to_string()],
+        "cohere" => vec!["command-a-03-2025".to_string()],
+        _ => vec![],
+    }
+}
+
+pub fn routable_models(p: &ProviderConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |model: &str| {
+        let model = model.trim();
+        if !model.is_empty() && !out.iter().any(|m: &String| m == model) {
+            out.push(model.to_string());
+        }
+    };
+    push(&p.model);
+    for model in default_free_models(&p.id) {
+        push(&model);
+    }
+    for model in &p.extra_models {
+        push(model);
+    }
+    for model in &p.fallback_models {
+        push(model);
+    }
+    out
 }
 
 fn key_hint(key: &str) -> Option<String> {
@@ -406,14 +487,19 @@ fn key_hint(key: &str) -> Option<String> {
 
 impl From<&ProviderConfig> for ProviderView {
     fn from(p: &ProviderConfig) -> Self {
+        let keys = provider_keys(p);
         ProviderView {
             id: p.id.clone(),
             name: p.name.clone(),
             base_url: p.base_url.clone(),
             enabled: p.enabled,
-            has_key: !p.api_key.is_empty(),
-            key_hint: key_hint(&p.api_key),
+            has_key: !keys.is_empty(),
+            key_hint: keys.first().and_then(|k| key_hint(k)),
+            key_count: keys.len(),
+            key_hints: keys.iter().filter_map(|k| key_hint(k)).collect(),
             model: p.model.clone(),
+            free_models: routable_models(p),
+            fallback_models: p.fallback_models.clone(),
             account_id: p.account_id.clone(),
             needs_account_id: p.base_url.contains("{account_id}"),
             rpm: p.rpm,
@@ -440,6 +526,11 @@ impl Config {
 #[derive(Deserialize, Default)]
 pub struct ProviderPatch {
     pub api_key: Option<String>,
+    pub add_key: Option<String>,
+    pub remove_key: Option<usize>,
+    pub clear_keys: Option<bool>,
+    pub add_model: Option<String>,
+    pub remove_model: Option<String>,
     pub enabled: Option<bool>,
     pub model: Option<String>,
     pub account_id: Option<String>,
@@ -457,8 +548,57 @@ pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Resul
         .iter_mut()
         .find(|p| p.id == id)
         .ok_or_else(|| "unknown provider".to_string())?;
+    if let Some(true) = patch.clear_keys {
+        set_keys(provider, Vec::new());
+    }
     if let Some(key) = patch.api_key {
-        provider.api_key = key.trim().to_string();
+        let trimmed = key.trim().to_string();
+        let mut keys = provider_keys(provider);
+        if trimmed.is_empty() {
+            if !keys.is_empty() {
+                keys.remove(0);
+            }
+        } else if keys.is_empty() {
+            keys.push(trimmed);
+        } else {
+            keys[0] = trimmed;
+        }
+        set_keys(provider, keys);
+    }
+    if let Some(key) = patch.add_key {
+        let trimmed = key.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("key is empty".to_string());
+        }
+        let mut keys = provider_keys(provider);
+        if keys.iter().any(|k| k == &trimmed) {
+            return Err("that key is already saved".to_string());
+        }
+        if keys.len() >= 8 {
+            return Err("8 keys is the maximum for one provider".to_string());
+        }
+        keys.push(trimmed);
+        set_keys(provider, keys);
+    }
+    if let Some(index) = patch.remove_key {
+        let mut keys = provider_keys(provider);
+        if index >= keys.len() {
+            return Err("unknown key".to_string());
+        }
+        keys.remove(index);
+        set_keys(provider, keys);
+    }
+    if let Some(model) = patch.add_model {
+        let trimmed = model.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("model is empty".to_string());
+        }
+        if !provider.fallback_models.iter().any(|m| m == &trimmed) && trimmed != provider.model {
+            provider.fallback_models.push(trimmed);
+        }
+    }
+    if let Some(model) = patch.remove_model {
+        provider.fallback_models.retain(|m| m != &model);
     }
     if let Some(enabled) = patch.enabled {
         provider.enabled = enabled;
@@ -559,6 +699,8 @@ pub fn add_custom(config: &mut Config, np: NewProvider) -> Result<String, String
         native_tools: np.native_tools,
         vision_model: None,
         extra_models: Vec::new(),
+        extra_keys: Vec::new(),
+        fallback_models: Vec::new(),
         note: "Custom OpenAI-compatible endpoint".to_string(),
         trains_on_data,
         privacy_note,
@@ -843,10 +985,64 @@ mod tests {
     fn view_never_contains_raw_key() {
         let mut config = default_config();
         config.providers[0].api_key = "gsk_supersecretkey1234567890".to_string();
+        config.providers[0].extra_keys = vec!["gsk_anotherextrakey1234567890".to_string()];
         let view = config.to_view();
         let json = serde_json::to_string(&view).unwrap();
         assert!(!json.contains("supersecretkey"));
+        assert!(!json.contains("anotherextrakey"));
         assert!(json.contains("gsk_…7890"));
+        assert_eq!(view.providers[0].key_count, 2);
+    }
+
+    #[test]
+    fn add_key_appends_and_remove_promotes() {
+        let mut config = default_config();
+        apply_patch(
+            &mut config,
+            "groq",
+            ProviderPatch {
+                api_key: Some("primary-key-1111".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        apply_patch(
+            &mut config,
+            "groq",
+            ProviderPatch {
+                add_key: Some(" second-key-2222 ".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            provider_keys(&config.providers[0]),
+            vec!["primary-key-1111".to_string(), "second-key-2222".to_string()]
+        );
+        apply_patch(
+            &mut config,
+            "groq",
+            ProviderPatch {
+                remove_key: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(config.providers[0].api_key, "second-key-2222");
+        assert!(config.providers[0].extra_keys.is_empty());
+    }
+
+    #[test]
+    fn routable_models_keep_the_selected_model_first() {
+        let config = default_config();
+        let gemini = config.providers.iter().find(|p| p.id == "gemini").unwrap();
+        let models = routable_models(gemini);
+        assert_eq!(models[0], "gemini-3.5-flash");
+        assert!(models.contains(&"gemini-3.5-flash-lite".to_string()));
+        let zai = config.providers.iter().find(|p| p.id == "zai").unwrap();
+        let zai_models = routable_models(zai);
+        assert_eq!(zai_models[0], "glm-4.7-flash");
+        assert!(zai_models.contains(&"glm-4.5-flash".to_string()));
     }
 
     #[test]

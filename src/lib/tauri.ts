@@ -7,7 +7,11 @@ export type ProviderView = {
   enabled: boolean;
   has_key: boolean;
   key_hint: string | null;
+  key_count: number;
+  key_hints: string[];
   model: string;
+  free_models: string[];
+  fallback_models: string[];
   account_id: string | null;
   needs_account_id: boolean;
   rpm: number | null;
@@ -25,6 +29,11 @@ export type ConfigView = { providers: ProviderView[] };
 
 export type ProviderPatch = {
   api_key?: string;
+  add_key?: string;
+  remove_key?: number;
+  clear_keys?: boolean;
+  add_model?: string;
+  remove_model?: string;
   enabled?: boolean;
   model?: string;
   account_id?: string;
@@ -119,11 +128,12 @@ export function llmChat(
   requestId: string,
   providerId: string,
   body: ChatBody,
+  keyIndex: number,
   onEvent: (event: LlmEvent) => void,
 ): Promise<ChatResult> {
   const channel = new Channel<LlmEvent>();
   channel.onmessage = onEvent;
-  return invoke("llm_chat", { requestId, providerId, body, onEvent: channel });
+  return invoke("llm_chat", { requestId, providerId, body, keyIndex, onEvent: channel });
 }
 
 export function llmCancel(requestId: string): Promise<void> {

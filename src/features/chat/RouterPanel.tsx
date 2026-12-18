@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { dayKey, isPrivacyBlocked, stateOf, type Usage } from "@/features/router/router";
+import { chainState, dayKey, isPrivacyBlocked, type Usage } from "@/features/router/router";
 import type { ProviderView } from "@/lib/tauri";
 
 function formatMmSs(ms: number): string {
@@ -10,7 +10,7 @@ function formatMmSs(ms: number): string {
 
 function stateText(p: ProviderView, usage: Usage, now: number, invalid: Set<string>, activeId: string | null, privacyGuard: boolean): string {
   if (p.id === activeId) return "active";
-  const s = stateOf(p, usage, now, invalid, undefined, privacyGuard);
+  const s = chainState(p, usage, now, invalid, undefined, privacyGuard);
   if (s.ok) return "ready";
   switch (s.blocked) {
     case "cooldown":
@@ -36,7 +36,7 @@ function stateText(p: ProviderView, usage: Usage, now: number, invalid: Set<stri
 
 function stateColor(p: ProviderView, usage: Usage, now: number, invalid: Set<string>, activeId: string | null, privacyGuard: boolean): string {
   if (p.id === activeId) return "text-success";
-  const s = stateOf(p, usage, now, invalid, undefined, privacyGuard);
+  const s = chainState(p, usage, now, invalid, undefined, privacyGuard);
   if (s.ok) return "text-muted-foreground";
   if (s.blocked === "cooldown") return "text-warning";
   if (s.blocked === "invalid_key") return "text-destructive";
@@ -84,7 +84,10 @@ export function RouterPanel({ providers, usage, invalid, activeId, lastSwitch, p
             <span className="w-4 font-mono text-xs text-muted-foreground">{i + 1}</span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-sm font-semibold">{p.name}</span>
-              <span className="truncate font-mono text-xs text-muted-foreground">{p.model}</span>
+              <span className="truncate font-mono text-xs text-muted-foreground">
+                {p.model}
+                {p.key_count > 1 ? ` · ${p.key_count} keys` : ""}
+              </span>
             </span>
             {isPrivacyBlocked(p, usage, now, invalid, privacyGuard) ? (
               <TooltipProvider>

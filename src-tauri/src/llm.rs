@@ -63,10 +63,15 @@ async fn get_json(url: &str, key: &str) -> Result<serde_json::Value, String> {
     resp.json().await.map_err(|e| e.to_string())
 }
 
+fn first_key(provider: &ProviderConfig) -> Result<String, String> {
+    crate::config::provider_keys(provider)
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("No API key for {}", provider.name))
+}
+
 pub async fn fetch_models(provider: &ProviderConfig) -> Result<Vec<String>, String> {
-    if provider.api_key.is_empty() {
-        return Err(format!("No API key for {}", provider.name));
-    }
+    let api_key = first_key(provider)?;
     let mut models: Vec<String> = if provider.id == "cloudflare" {
         let account_id = provider
             .account_id
@@ -77,7 +82,7 @@ pub async fn fetch_models(provider: &ProviderConfig) -> Result<Vec<String>, Stri
             "https://api.cloudflare.com/client/v4/accounts/{}/ai/models/search?task=Text%20Generation&per_page=200",
             account_id
         );
-        let body = get_json(&url, &provider.api_key).await?;
+        let body = get_json(&url, &api_key).await?;
         body["result"]
             .as_array()
             .map(|arr| {
@@ -89,7 +94,7 @@ pub async fn fetch_models(provider: &ProviderConfig) -> Result<Vec<String>, Stri
     } else {
         let base = resolve_base_url(&provider.base_url, &provider.account_id)?;
         let url = format!("{}/models", base);
-        let body = get_json(&url, &provider.api_key).await?;
+        let body = get_json(&url, &api_key).await?;
         body["data"]
             .as_array()
             .map(|arr| {
@@ -118,9 +123,7 @@ pub struct TestResult {
 }
 
 pub async fn test_provider(provider: &ProviderConfig) -> Result<TestResult, String> {
-    if provider.api_key.is_empty() {
-        return Err(format!("No API key for {}", provider.name));
-    }
+    let api_key = first_key(provider)?;
     let base = resolve_base_url(&provider.base_url, &provider.account_id)?;
     let url = format!("{}/chat/completions", base);
     let body = serde_json::json!({
@@ -131,7 +134,7 @@ pub async fn test_provider(provider: &ProviderConfig) -> Result<TestResult, Stri
     let start = std::time::Instant::now();
     let result = client()
         .post(&url)
-        .bearer_auth(&provider.api_key)
+        .bearer_auth(&api_key)
         .json(&body)
         .send()
         .await;

@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderView } from "@/lib/tauri";
-import { classify, dayKey, isPrivacyBlocked, monthKey, pick, recordFallback, recordResult, recordSend, stateOf, type Usage } from "@/features/router/router";
+import { classify, dayKey, isPrivacyBlocked, monthKey, pick, recordFallback, recordResult, recordSend, slotKey, stateOf, type Usage } from "@/features/router/router";
 
 function provider(overrides: Partial<ProviderView> & { id: string }): ProviderView {
+  const model = overrides.model ?? "model-a";
+  const hasKey = overrides.has_key ?? true;
   return {
     name: overrides.id,
     base_url: "https://example.com",
     enabled: true,
-    has_key: true,
+    has_key: hasKey,
     key_hint: null,
-    model: "model-a",
+    key_count: overrides.key_count ?? (hasKey ? 1 : 0),
+    key_hints: overrides.key_hints ?? [],
+    model,
+    free_models: overrides.free_models ?? [model],
+    fallback_models: overrides.fallback_models ?? [],
     account_id: null,
     needs_account_id: false,
     rpm: null,
@@ -159,7 +165,7 @@ describe("recordFallback", () => {
 
 describe("pinned + tried", () => {
   it("does not return a pinned provider that was already tried", () => {
-    const p = { id: "groq", name: "Groq", base_url: "", enabled: true, has_key: true, key_hint: null, model: "m", account_id: null, needs_account_id: false, rpm: null, daily: null, monthly: null, context_tokens: 1, native_tools: true, note: "", vision_model: null, trains_on_data: false, privacy_note: "" };
+    const p = provider({ id: "groq", name: "Groq", base_url: "", model: "m", context_tokens: 1, native_tools: true });
     const r = pick([p], {}, Date.now(), { invalid: new Set(), tried: new Set(["groq"]), pinned: "groq" });
     expect(r.provider).toBeNull();
   });
@@ -189,5 +195,45 @@ describe("needsVision", () => {
 
     const result = pick([noVision, withVision], {}, 0, { invalid: new Set(), tried: new Set(), needsVision: true });
     expect(result.provider?.id).toBe("b");
+    if (result.provider) expect(result.model).toBe("vision-model");
+  });
+});
+
+describe("keys and free models", () => {
+  it("uses the next key of the same model before leaving the provider", () => {
+    const groq = provider({ id: "groq", model: "m", key_count: 2, free_models: ["m"] });
+    const gemini = provider({ id: "gemini", model: "g" });
+    const usage = recordResult({}, slotKey("groq", 0, "m"), 429, 30, 0);
+    const result = pick([groq, gemini], usage, 0, { invalid: new Set(), tried: new Set() });
+    expect(result.provider?.id).toBe("groq");
+    if (result.provider) {
+      expect(result.keyIndex).toBe(1);
+      expect(result.model).toBe("m");
+    }
+  });
+
+  it("tries the next free model once every key is cooling on the first", () => {
+    const zai = provider({ id: "zai", model: "glm-4.7-flash", key_count: 2, free_models: ["glm-4.7-flash", "glm-4.5-flash"] });
+    let usage = recordResult({}, slotKey("zai", 0, "glm-4.7-flash"), 429, 60, 0);
+    usage = recordResult(usage, slotKey("zai", 1, "glm-4.7-flash"), 429, 60, 0);
+    const result = pick([zai], usage, 0, { invalid: new Set(), tried: new Set() });
+    expect(result.provider?.id).toBe("zai");
+    if (result.provider) {
+      expect(result.model).toBe("glm-4.5-flash");
+      expect(result.keyIndex).toBe(0);
+    }
+  });
+
+  it("a 5xx cooldown blocks every key and model on that provider", () => {
+    const groq = provider({ id: "groq", model: "a", key_count: 2, free_models: ["a", "b"] });
+    const usage = recordResult({}, "groq", 500, 10, 0);
+    expect(pick([groq], usage, 0, { invalid: new Set(), tried: new Set() }).provider).toBeNull();
+  });
+
+  it("an invalid key does not block the provider's other keys", () => {
+    const groq = provider({ id: "groq", key_count: 2 });
+    const result = pick([groq], {}, 0, { invalid: new Set(["groq#key0"]), tried: new Set() });
+    expect(result.provider?.id).toBe("groq");
+    if (result.provider) expect(result.keyIndex).toBe(1);
   });
 });

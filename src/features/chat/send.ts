@@ -3,7 +3,7 @@ import { parseToolBlock } from "@/features/agent/textProtocol";
 import { accumulate, EMPTY_STATE, finish } from "@/features/agent/toolCalls";
 import { humanizeProviderError } from "@/features/chat/providerError";
 import { deltaText } from "@/features/providers/deltaText";
-import { classify, pick, recordFallback, recordResult, recordSend, type Usage } from "@/features/router/router";
+import { budgetKey, classify, pick, recordFallback, recordResult, recordSend, slotKey, modelKey, type Usage } from "@/features/router/router";
 import type { ChatBody, ChatBodyMessage, ContentPart, ProviderView } from "@/lib/tauri";
 import { llmChat, routerLog, usageSave } from "@/lib/tauri";
 
@@ -69,8 +69,8 @@ export async function sendWithFallback(opts: {
   exclude?: Set<string>;
   buildBody: (provider: ProviderView) => ChatBody;
   onText: (delta: string) => void;
-  onSwitch: (sw: { from: string; reason: string; to: string }) => void;
-  onAttempt?: (provider: ProviderView) => void;
+  onSwitch: (sw: { from: string; reason: string; to: string; sameProvider: boolean }) => void;
+  onAttempt?: (provider: ProviderView, model: string) => void;
   onUsage: (usage: Usage) => void;
   isCancelled: () => boolean;
 }): Promise<SendResult> {
@@ -95,17 +95,20 @@ export async function sendWithFallback(opts: {
     const choice = pick(providers, usage, now, { invalid, tried, pinned, needsVision: opts.needsVision, privacyGuard: opts.privacyGuard });
     if (choice.provider === null) return { ok: false, cancelled: false, until: choice.until };
     const provider = choice.provider;
-    opts.onAttempt?.(provider);
+    const { keyIndex, model } = choice;
+    opts.onAttempt?.(provider, model);
 
     await saveUsage(recordSend(usage, provider.id, now));
+    await saveUsage(recordSend(usage, budgetKey(provider.id, keyIndex), now));
 
     const body = buildBody(provider);
+    if (!opts.needsVision) body.model = model;
     const start = performance.now();
     const sentAt = Date.now();
     let firstTokenAt: number | null = null;
     let content = "";
     let toolCallState = EMPTY_STATE;
-    const res = await llmChat(requestId, provider.id, body, (event) => {
+    const res = await llmChat(requestId, provider.id, body, keyIndex, (event) => {
       if (event.event !== "chunk") return;
       if (firstTokenAt === null) firstTokenAt = performance.now();
       const text = deltaText(event.data.data);
@@ -153,7 +156,7 @@ export async function sendWithFallback(opts: {
       return {
         ok: true,
         provider: provider.id,
-        model: provider.model,
+        model: body.model ?? model,
         ttftMs: firstTokenAt !== null ? firstTokenAt - start : null,
         toolCalls,
         redacted: res.redacted,
@@ -161,16 +164,36 @@ export async function sendWithFallback(opts: {
     }
     if (outcome === "cancelled") return { ok: false, cancelled: true };
 
-    // partial text AND partial tool calls are dropped when the router switches providers
-    await saveUsage(recordResult(usage, provider.id, res.status, res.retry_after_s, nowAfter));
+    // A 429 cools this key+model only. A 404 cools the model. A 5xx or timeout cools the whole provider.
+    const pair = slotKey(provider.id, keyIndex, model);
+    if (outcome === "fallback_invalid") {
+      invalid.add(budgetKey(provider.id, keyIndex));
+      tried.add(pair);
+    } else if (res.status === 404) {
+      await saveUsage(recordResult(usage, modelKey(provider.id, model), res.status, res.retry_after_s, nowAfter));
+      tried.add(pair);
+    } else if (res.status === 429) {
+      await saveUsage(recordResult(usage, pair, res.status, res.retry_after_s, nowAfter));
+      tried.add(pair);
+    } else if (outcome === "fallback_cooldown") {
+      await saveUsage(recordResult(usage, provider.id, res.status, res.retry_after_s, nowAfter));
+      tried.add(provider.id);
+    } else {
+      tried.add(pair);
+    }
     await saveUsage(recordFallback(usage, provider.id, nowAfter));
-    if (outcome === "fallback_invalid") invalid.add(provider.id);
-    tried.add(provider.id);
 
     const reason = humanizeProviderError(res.status, res.error);
     await logAttempt(false);
-    // the next provider isn't picked for real until the loop goes round again; peek at it now so the note can name it
     const next = pick(providers, usage, Date.now(), { invalid, tried, pinned, needsVision: opts.needsVision, privacyGuard: opts.privacyGuard });
-    onSwitch({ from: provider.name, reason, to: next.provider?.name ?? "no other provider" });
+    const sameProvider = next.provider?.id === provider.id;
+    const to = !next.provider
+      ? "no other provider"
+      : !sameProvider
+        ? next.provider.name
+        : next.model !== model
+          ? next.model
+          : `${next.provider.name} key ${next.keyIndex + 1}`;
+    onSwitch({ from: provider.name, reason, to, sameProvider });
   }
 }
