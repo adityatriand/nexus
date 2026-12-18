@@ -23,6 +23,7 @@ export type ProviderView = {
   vision_model: string | null;
   trains_on_data: boolean;
   privacy_note: string;
+  key_guide: string | null;
 };
 
 export type ConfigView = { providers: ProviderView[] };
@@ -333,12 +334,12 @@ export type SkillMeta = {
   name: string;
   description: string;
   argument_hint: string | null;
-  source: "project" | "nexus" | "claude";
+  source: "project" | "nexus" | "import" | "builtin";
 };
 
 export type SkillList = { skills: SkillMeta[]; commands: SkillMeta[] };
 
-export type SkillsConfig = { include_claude: boolean };
+export type SkillsConfig = { dirs: string[] };
 
 export function skillsScan(): Promise<SkillList> {
   return invoke("skills_scan", {});
@@ -352,8 +353,8 @@ export function skillsConfigGet(): Promise<SkillsConfig> {
   return invoke("skills_config_get", {});
 }
 
-export function skillsConfigSet(includeClaude: boolean): Promise<SkillsConfig> {
-  return invoke("skills_config_set", { includeClaude });
+export function skillsConfigSet(dirs: string[]): Promise<SkillsConfig> {
+  return invoke("skills_config_set", { dirs });
 }
 
 export type ChatMeta = {

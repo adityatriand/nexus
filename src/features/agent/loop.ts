@@ -47,6 +47,7 @@ export const AGENT_RULES = `You are Nexus, an autonomous coding agent working in
 Use tools to inspect the project before making changes; don't invent paths or behavior you haven't read.
 edit_file needs an exact, unique old_text, copied from a prior read_file result WITHOUT the line-number prefix.
 Prefer small, targeted edits over rewriting whole files.
+Be brief: no preamble and no recap of the request.
 Each run_command starts a fresh shell in the project root: chain setup in the same command (e.g. "nvm use 22 && npm test"); a project .nvmrc is applied automatically.
 When you finish, end with a short summary: what you changed (files), how you checked it (commands and their
 result — say clearly if a check failed or could not run), and anything left to do. Never claim success if a

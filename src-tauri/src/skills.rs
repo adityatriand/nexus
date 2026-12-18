@@ -12,7 +12,7 @@ pub struct SkillMeta {
     pub name: String,
     pub description: String,
     pub argument_hint: Option<String>,
-    pub source: String, // "project" | "nexus" | "claude"
+    pub source: String, // "project" | "nexus" | "import" | "builtin"
 }
 
 #[derive(Serialize)]
@@ -24,7 +24,50 @@ pub struct SkillList {
 struct Found {
     meta: SkillMeta,
     path: PathBuf,
+    /// Set for commands shipped with the app. Disk items leave this empty and read `path`.
+    body: Option<String>,
 }
+
+struct Builtin {
+    name: &'static str,
+    description: &'static str,
+    argument_hint: Option<&'static str>,
+    body: &'static str,
+}
+
+/// Short slash commands. They are not in the system prompt; typing one replaces a long request.
+const BUILTINS: &[Builtin] = &[
+    Builtin {
+        name: "brief",
+        description: "Short answer, so the turn stays small",
+        argument_hint: Some("[question]"),
+        body: "Answer in at most 6 lines. No preamble and no recap. Name a file only if you change it.\n\n$ARGUMENTS",
+    },
+    Builtin {
+        name: "ask",
+        description: "Read-only answer. No edits, no commands",
+        argument_hint: Some("[question]"),
+        body: "Answer from the project using only read_file, list_dir, and search. Do not edit files or run commands. Keep the answer under 12 lines.\n\n$ARGUMENTS",
+    },
+    Builtin {
+        name: "fix",
+        description: "Smallest change that fixes this",
+        argument_hint: Some("[bug]"),
+        body: "Make the smallest change that fixes this. Do not refactor, reformat, or add features. Read only the files you will edit. End with one line naming those files.\n\n$ARGUMENTS",
+    },
+    Builtin {
+        name: "review",
+        description: "At most 5 review bullets, no edits",
+        argument_hint: Some("[what to review]"),
+        body: "Read-only review. At most 5 bullets, each a bug, a risk, or a missing check. Do not edit files and do not praise the code.\n\n$ARGUMENTS",
+    },
+    Builtin {
+        name: "locate",
+        description: "File paths and line numbers only",
+        argument_hint: Some("[what to find]"),
+        body: "Find where this lives. Reply with file paths and line numbers only. Do not edit.\n\n$ARGUMENTS",
+    },
+];
 
 struct Root {
     skills_dir: PathBuf,
@@ -32,9 +75,15 @@ struct Root {
     source: &'static str,
 }
 
-fn roots(home: &Path, project: Option<&Path>, include_claude: bool) -> Vec<Root> {
+fn roots(home: &Path, project: Option<&Path>, extra_dirs: &[PathBuf]) -> Vec<Root> {
     let mut roots = Vec::new();
     if let Some(project) = project {
+        // The project's own folder wins over a copied Claude layout in the same project.
+        roots.push(Root {
+            skills_dir: project.join(".nexus/skills"),
+            commands_dir: project.join(".nexus/commands"),
+            source: "project",
+        });
         roots.push(Root {
             skills_dir: project.join(".claude/skills"),
             commands_dir: project.join(".claude/commands"),
@@ -46,11 +95,21 @@ fn roots(home: &Path, project: Option<&Path>, include_claude: bool) -> Vec<Root>
         commands_dir: home.join(".nexus/commands"),
         source: "nexus",
     });
-    if include_claude {
+    for dir in extra_dirs {
+        let skills_child = dir.join("skills");
+        let commands_child = dir.join("commands");
+        if skills_child.is_dir() || commands_child.is_dir() {
+            roots.push(Root {
+                skills_dir: skills_child,
+                commands_dir: commands_child,
+                source: "import",
+            });
+        }
+        // A folder of SKILL.md packages, or of command .md files, with no skills/ or commands/ child.
         roots.push(Root {
-            skills_dir: home.join(".claude/skills"),
-            commands_dir: home.join(".claude/commands"),
-            source: "claude",
+            skills_dir: dir.to_path_buf(),
+            commands_dir: dir.to_path_buf(),
+            source: "import",
         });
     }
     roots
@@ -193,6 +252,7 @@ fn scan_skills(dir: &Path, source: &str) -> Vec<(String, Found)> {
             Found {
                 meta,
                 path: skill_md,
+                body: None,
             },
         ));
     }
@@ -217,6 +277,7 @@ fn command_meta(path: &Path, name: &str, source: &str) -> Option<Found> {
             source: source.to_string(),
         },
         path: path.to_path_buf(),
+        body: None,
     })
 }
 
@@ -244,6 +305,9 @@ fn scan_commands(dir: &Path, source: &str) -> Vec<(String, Found)> {
             let Some(stem) = file_name.strip_suffix(".md") else {
                 continue;
             };
+            if stem.eq_ignore_ascii_case("SKILL") {
+                continue;
+            }
             if let Some(found) = command_meta(&real, stem, source) {
                 out.push((stem.to_string(), found));
             }
@@ -269,6 +333,9 @@ fn scan_commands(dir: &Path, source: &str) -> Vec<(String, Found)> {
                 let Some(stem) = sub_name.strip_suffix(".md") else {
                     continue;
                 };
+                if stem.eq_ignore_ascii_case("SKILL") {
+                    continue;
+                }
                 let namespaced = format!("{}:{}", file_name, stem);
                 if let Some(found) = command_meta(&sub_real, &namespaced, source) {
                     out.push((namespaced, found));
@@ -279,16 +346,33 @@ fn scan_commands(dir: &Path, source: &str) -> Vec<(String, Found)> {
     out
 }
 
-fn scan_all(home: &Path, project: Option<&Path>, include_claude: bool) -> (Vec<Found>, Vec<Found>) {
+fn scan_all(home: &Path, project: Option<&Path>, extra_dirs: &[PathBuf]) -> (Vec<Found>, Vec<Found>) {
     let mut skills: HashMap<String, Found> = HashMap::new();
     let mut commands: HashMap<String, Found> = HashMap::new();
-    for root in roots(home, project, include_claude) {
+    for root in roots(home, project, extra_dirs) {
         for (name, found) in scan_skills(&root.skills_dir, root.source) {
             skills.entry(name).or_insert(found);
         }
         for (name, found) in scan_commands(&root.commands_dir, root.source) {
             commands.entry(name).or_insert(found);
         }
+    }
+    // A command on disk with the same name wins, so people can replace a built-in.
+    for item in BUILTINS {
+        commands
+            .entry(item.name.to_string())
+            .or_insert_with(|| Found {
+                meta: SkillMeta {
+                    id: format!("command:builtin:{}", item.name),
+                    kind: "command".to_string(),
+                    name: item.name.to_string(),
+                    description: item.description.to_string(),
+                    argument_hint: item.argument_hint.map(str::to_string),
+                    source: "builtin".to_string(),
+                },
+                path: PathBuf::new(),
+                body: Some(item.body.to_string()),
+            });
     }
     let mut skills: Vec<Found> = skills.into_values().collect();
     let mut commands: Vec<Found> = commands.into_values().collect();
@@ -297,8 +381,8 @@ fn scan_all(home: &Path, project: Option<&Path>, include_claude: bool) -> (Vec<F
     (skills, commands)
 }
 
-pub fn scan(home: &Path, project: Option<&Path>, include_claude: bool) -> SkillList {
-    let (skills, commands) = scan_all(home, project, include_claude);
+pub fn scan(home: &Path, project: Option<&Path>, extra_dirs: &[PathBuf]) -> SkillList {
+    let (skills, commands) = scan_all(home, project, extra_dirs);
     SkillList {
         skills: skills.into_iter().map(|f| f.meta).collect(),
         commands: commands.into_iter().map(|f| f.meta).collect(),
@@ -308,17 +392,21 @@ pub fn scan(home: &Path, project: Option<&Path>, include_claude: bool) -> SkillL
 pub fn read(
     home: &Path,
     project: Option<&Path>,
-    include_claude: bool,
+    extra_dirs: &[PathBuf],
     id: &str,
 ) -> Result<String, String> {
-    let (skills, commands) = scan_all(home, project, include_claude);
+    let (skills, commands) = scan_all(home, project, extra_dirs);
     let found = skills
         .into_iter()
         .chain(commands)
         .find(|f| f.meta.id == id)
         .ok_or_else(|| "unknown skill or command".to_string())?;
-    let text =
-        fs::read_to_string(&found.path).map_err(|_| "unknown skill or command".to_string())?;
+    let text = match found.body {
+        Some(text) => text,
+        None => {
+            fs::read_to_string(&found.path).map_err(|_| "unknown skill or command".to_string())?
+        }
+    };
     let (_, body) = parse_front_matter(&text);
     let mut body = body.to_string();
     if body.chars().count() > MAX_READ_CHARS {
@@ -381,20 +469,55 @@ mod tests {
             &home.join(".claude/skills/alpha/SKILL.md"),
             "---\ndescription: from claude\n---\nbody",
         );
-        let list = scan(&home, Some(&project), true);
+        let extra = [home.join(".claude")];
+        let list = scan(&home, Some(&project), &extra);
         assert_eq!(list.skills.len(), 1);
         assert_eq!(list.skills[0].source, "project");
         assert_eq!(list.skills[0].description, "from project");
     }
 
     #[test]
-    fn include_claude_false_hides_claude_items() {
+    fn extra_dir_is_opt_in_and_labeled_import() {
         let home = temp_dir();
         write(&home.join(".claude/skills/only-claude/SKILL.md"), "body");
-        let list = scan(&home, None, false);
+        let list = scan(&home, None, &[]);
         assert!(list.skills.is_empty());
-        let list = scan(&home, None, true);
+        let extra = [home.join(".claude")];
+        let list = scan(&home, None, &extra);
         assert_eq!(list.skills.len(), 1);
+        assert_eq!(list.skills[0].source, "import");
+    }
+
+    #[test]
+    fn folder_of_skill_packages_needs_no_skills_subdirectory() {
+        let home = temp_dir();
+        let folder = temp_dir();
+        write(
+            &folder.join("mine/SKILL.md"),
+            "---\ndescription: mine\n---\nbody",
+        );
+        let extra = [folder];
+        let list = scan(&home, None, &extra);
+        assert_eq!(list.skills.len(), 1);
+        assert_eq!(list.skills[0].name, "mine");
+        assert_eq!(list.skills[0].source, "import");
+    }
+
+    #[test]
+    fn project_nexus_beats_project_claude() {
+        let home = temp_dir();
+        let project = temp_dir();
+        write(
+            &project.join(".nexus/skills/alpha/SKILL.md"),
+            "---\ndescription: from nexus layout\n---\nbody",
+        );
+        write(
+            &project.join(".claude/skills/alpha/SKILL.md"),
+            "---\ndescription: from claude layout\n---\nbody",
+        );
+        let list = scan(&home, Some(&project), &[]);
+        assert_eq!(list.skills.len(), 1);
+        assert_eq!(list.skills[0].description, "from nexus layout");
     }
 
     #[test]
@@ -404,10 +527,18 @@ mod tests {
             &home.join(".nexus/commands/pr/summary.md"),
             "---\ndescription: summarise a pr\n---\nbody",
         );
-        let list = scan(&home, None, false);
-        assert_eq!(list.commands.len(), 1);
-        assert_eq!(list.commands[0].name, "pr:summary");
-        assert_eq!(list.commands[0].id, "command:nexus:pr:summary");
+        let list = scan(&home, None, &[]);
+        let found = list
+            .commands
+            .iter()
+            .find(|c| c.name == "pr:summary")
+            .expect("namespaced command");
+        assert_eq!(found.id, "command:nexus:pr:summary");
+        assert!(
+            list.commands
+                .iter()
+                .any(|c| c.name == "brief" && c.source == "builtin")
+        );
     }
 
     #[test]
@@ -430,7 +561,7 @@ mod tests {
             &home.join(".nexus/skills/beta/SKILL.md"),
             "---\nname: beta\n---\n\n  First real line  \nSecond line",
         );
-        let list = scan(&home, None, false);
+        let list = scan(&home, None, &[]);
         assert_eq!(list.skills[0].description, "First real line");
     }
 
@@ -442,18 +573,55 @@ mod tests {
             &home.join(".nexus/commands/big.md"),
             &format!("---\ndescription: d\n---\n{}", long_body),
         );
-        let list = scan(&home, None, false);
-        let id = list.commands[0].id.clone();
-        let text = read(&home, None, false, &id).unwrap();
+        let list = scan(&home, None, &[]);
+        let id = list
+            .commands
+            .iter()
+            .find(|c| c.name == "big")
+            .expect("big command")
+            .id
+            .clone();
+        let text = read(&home, None, &[], &id).unwrap();
         assert!(text.ends_with("\n… (truncated)"));
         assert!(text.chars().count() <= MAX_READ_CHARS + "\n… (truncated)".chars().count());
+    }
+
+    #[test]
+    fn builtin_commands_are_always_listed_and_readable() {
+        let home = temp_dir();
+        let list = scan(&home, None, &[]);
+        let brief = list
+            .commands
+            .iter()
+            .find(|c| c.name == "brief")
+            .expect("brief");
+        assert_eq!(brief.source, "builtin");
+        assert_eq!(brief.kind, "command");
+        let text = read(&home, None, &[], &brief.id).unwrap();
+        assert!(text.contains("$ARGUMENTS") || text.contains("6 lines"));
+        assert!(!text.starts_with("---"));
+    }
+
+    #[test]
+    fn user_command_overrides_builtin() {
+        let home = temp_dir();
+        write(
+            &home.join(".nexus/commands/brief.md"),
+            "---\ndescription: my brief\n---\nUse my version.\n",
+        );
+        let list = scan(&home, None, &[]);
+        let briefs: Vec<_> = list.commands.iter().filter(|c| c.name == "brief").collect();
+        assert_eq!(briefs.len(), 1);
+        assert_eq!(briefs[0].source, "nexus");
+        let text = read(&home, None, &[], &briefs[0].id).unwrap();
+        assert!(text.contains("Use my version."));
     }
 
     #[test]
     fn read_unknown_id_errors() {
         let home = temp_dir();
         assert_eq!(
-            read(&home, None, false, "skill:nexus:nope").unwrap_err(),
+            read(&home, None, &[], "skill:nexus:nope").unwrap_err(),
             "unknown skill or command"
         );
     }
@@ -465,7 +633,7 @@ mod tests {
         write(&outside.join("SKILL.md"), "body");
         fs::create_dir_all(home.join(".nexus/skills")).unwrap();
         std::os::unix::fs::symlink(&outside, home.join(".nexus/skills/linked")).unwrap();
-        let list = scan(&home, None, false);
+        let list = scan(&home, None, &[]);
         assert!(list.skills.is_empty());
     }
 }
@@ -476,7 +644,8 @@ mod tests {
 #[ignore]
 fn real_home_scan() {
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
-    let list = scan(&home, None, true);
+    let extra = [home.join(".claude")];
+    let list = scan(&home, None, &extra);
     println!(
         "skills {} commands {}",
         list.skills.len(),

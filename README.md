@@ -26,7 +26,7 @@ Reads your repo, proposes edits and commands you allow or deny, and switches bet
 - **Free to run.** Five providers give free API access, but each has small, changing limits. Nexus chains them: when one returns a rate limit or an error, the next one answers, and you keep working.
 - **You approve every change.** The agent can read your project on its own. Every file edit shows a diff and waits for **Allow** / **Deny**, and every shell command waits too, unless you allowlisted that exact command.
 - **Built for free models.** Small prompts, compact tools, exact-text edits, one repair try for broken tool calls, and a text tool protocol for models without native tool calling.
-- **Your skills come along.** Reads Claude Code–style `SKILL.md` folders, `commands/*.md` and `AGENTS.md`, and runs them as `/slash` commands.
+- **Your skills come along.** Reads `SKILL.md` folders and command `.md` files from `~/.nexus`, this project, and any folder you add. `/brief`, `/ask`, `/fix`, `/review`, and `/locate` are built in and keep a turn small. `AGENTS.md` is still added to the prompt.
 - **Local only.** Keys, sessions and logs stay on your Mac. No accounts, no servers, no telemetry.
 
 > [!IMPORTANT]

@@ -70,15 +70,92 @@ fn default_privacy_guard() -> bool {
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SkillsConfig {
+    /// When true, ~/.claude is one of the imported folders. Old configs only had this flag.
+    #[serde(default = "default_include_claude")]
     pub include_claude: bool,
+    /// Other folders to read. Each may contain skills/ and commands/, or be that folder itself.
+    #[serde(default)]
+    pub extra_dirs: Vec<String>,
+}
+
+fn default_include_claude() -> bool {
+    true
 }
 
 impl Default for SkillsConfig {
     fn default() -> Self {
         Self {
             include_claude: true,
+            extra_dirs: Vec::new(),
         }
     }
+}
+
+#[derive(Serialize, Clone)]
+pub struct SkillsDirs {
+    pub dirs: Vec<String>,
+}
+
+const MAX_SKILL_DIRS: usize = 8;
+
+/// Folders the scanner should read, in the order the user sees them.
+pub fn imported_skill_dirs(home: &Path, skills: &SkillsConfig) -> Vec<String> {
+    let mut dirs = Vec::new();
+    if skills.include_claude {
+        dirs.push(home.join(".claude").to_string_lossy().to_string());
+    }
+    for dir in &skills.extra_dirs {
+        if !dirs.iter().any(|d| d == dir) {
+            dirs.push(dir.clone());
+        }
+        if dirs.len() >= MAX_SKILL_DIRS {
+            break;
+        }
+    }
+    dirs
+}
+
+/// Saves a folder list. ~/.claude stays on the old flag so an existing config keeps its meaning.
+pub fn set_imported_skill_dirs(
+    home: &Path,
+    skills: &mut SkillsConfig,
+    dirs: &[String],
+) -> Result<Vec<String>, String> {
+    if dirs.len() > MAX_SKILL_DIRS {
+        return Err(format!("{MAX_SKILL_DIRS} folders is the maximum"));
+    }
+    let claude = home.join(".claude");
+    let claude_real = claude.canonicalize().unwrap_or_else(|_| claude.clone());
+    let mut include_claude = false;
+    let mut extra = Vec::new();
+    for raw in dirs {
+        let path = PathBuf::from(raw.trim());
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        let resolved = if path.exists() {
+            let canon = path.canonicalize().map_err(|e| e.to_string())?;
+            if !canon.is_dir() {
+                return Err(format!("{} is not a folder", canon.display()));
+            }
+            canon
+        } else if path == claude || path == claude_real {
+            claude.clone()
+        } else {
+            return Err(format!("{} is not a folder", path.display()));
+        };
+        if resolved == claude || resolved == claude_real {
+            include_claude = true;
+            continue;
+        }
+        let text = resolved.to_string_lossy().to_string();
+        if !extra.contains(&text) {
+            extra.push(text);
+        }
+    }
+    skills.include_claude = include_claude;
+    skills.extra_dirs = extra;
+    Ok(imported_skill_dirs(home, skills))
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -401,6 +478,7 @@ pub struct ProviderView {
     pub note: String,
     pub trains_on_data: bool,
     pub privacy_note: String,
+    pub key_guide: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -511,8 +589,36 @@ impl From<&ProviderConfig> for ProviderView {
             note: p.note.clone(),
             trains_on_data: p.trains_on_data,
             privacy_note: p.privacy_note.clone(),
+            key_guide: key_guide(&p.id),
         }
     }
+}
+
+fn key_guide(id: &str) -> Option<String> {
+    let (steps, url) = match id {
+        "groq" => (
+            "Sign in, create a key, and paste it. It is shown once and starts with gsk_.",
+            "https://console.groq.com/keys",
+        ),
+        "cloudflare" => (
+            "Create a Workers AI API token and paste it here. Copy the account ID into the field on this page. The token is shown once.",
+            "https://developers.cloudflare.com/workers-ai/get-started/rest-api/",
+        ),
+        "gemini" => (
+            "Sign in with Google, create a key, and paste it. Free-tier text may be used to train Google's models.",
+            "https://aistudio.google.com/apikey",
+        ),
+        "zai" => (
+            "Sign in, create an API key, and paste it. The flash models are the free ones.",
+            "https://z.ai/manage-apikey/apikey-list",
+        ),
+        "cohere" => (
+            "Sign up and copy the trial key. It allows about 1,000 calls a month.",
+            "https://dashboard.cohere.com/api-keys",
+        ),
+        _ => return None,
+    };
+    Some(format!("{steps} {url}"))
 }
 
 impl Config {
@@ -862,6 +968,39 @@ mod tests {
     }
 
     #[test]
+    fn default_providers_tell_you_where_the_key_comes_from() {
+        let cfg = default_config();
+        let guide = |id: &str| {
+            ProviderView::from(cfg.providers.iter().find(|p| p.id == id).unwrap())
+                .key_guide
+                .unwrap()
+        };
+        assert!(guide("groq").contains("console.groq.com/keys"));
+        assert!(guide("cloudflare").contains("developers.cloudflare.com/workers-ai"));
+        assert!(guide("gemini").contains("aistudio.google.com/apikey"));
+        assert!(guide("zai").contains("z.ai/manage-apikey"));
+        assert!(guide("cohere").contains("dashboard.cohere.com/api-keys"));
+    }
+
+    #[test]
+    fn imported_dirs_keep_claude_on_the_old_flag() {
+        let home = PathBuf::from("/tmp/nexus-home");
+        let mut skills = SkillsConfig::default();
+        let dirs = imported_skill_dirs(&home, &skills);
+        assert_eq!(
+            dirs,
+            vec![home.join(".claude").to_string_lossy().to_string()]
+        );
+        let saved = set_imported_skill_dirs(&home, &mut skills, &dirs).unwrap();
+        assert!(skills.include_claude);
+        assert!(skills.extra_dirs.is_empty());
+        assert_eq!(saved, dirs);
+        let without = set_imported_skill_dirs(&home, &mut skills, &[]).unwrap();
+        assert!(!skills.include_claude);
+        assert!(without.is_empty());
+    }
+
+    #[test]
     fn privacy_guard_defaults_true_when_missing_from_json() {
         let mut v = serde_json::to_value(default_config()).unwrap();
         v.as_object_mut().unwrap().remove("privacy_guard");
@@ -1017,7 +1156,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             provider_keys(&config.providers[0]),
-            vec!["primary-key-1111".to_string(), "second-key-2222".to_string()]
+            vec![
+                "primary-key-1111".to_string(),
+                "second-key-2222".to_string()
+            ]
         );
         apply_patch(
             &mut config,

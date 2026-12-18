@@ -306,10 +306,23 @@ fn cmd_cancel(request_id: String, state: tauri::State<'_, AppState>) {
 fn skills_ctx(
     app: &tauri::AppHandle,
     state: &AppState,
-) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>, bool), String> {
+) -> Result<
+    (
+        std::path::PathBuf,
+        Option<std::path::PathBuf>,
+        Vec<std::path::PathBuf>,
+    ),
+    String,
+> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let include = state.config.lock().unwrap().skills.include_claude;
-    Ok((home, state.project.lock().unwrap().clone(), include))
+    let extras = {
+        let cfg = state.config.lock().unwrap();
+        config::imported_skill_dirs(&home, &cfg.skills)
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect()
+    };
+    Ok((home, state.project.lock().unwrap().clone(), extras))
 }
 
 #[tauri::command]
@@ -317,8 +330,8 @@ fn skills_scan(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<skills::SkillList, String> {
-    let (home, project, include) = skills_ctx(&app, &state)?;
-    Ok(skills::scan(&home, project.as_deref(), include))
+    let (home, project, extras) = skills_ctx(&app, &state)?;
+    Ok(skills::scan(&home, project.as_deref(), &extras))
 }
 
 #[tauri::command]
@@ -327,24 +340,33 @@ fn skills_read(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let (home, project, include) = skills_ctx(&app, &state)?;
-    skills::read(&home, project.as_deref(), include, &id)
+    let (home, project, extras) = skills_ctx(&app, &state)?;
+    skills::read(&home, project.as_deref(), &extras, &id)
 }
 
 #[tauri::command]
-fn skills_config_get(state: tauri::State<'_, AppState>) -> config::SkillsConfig {
-    state.config.lock().unwrap().skills.clone()
+fn skills_config_get(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<config::SkillsDirs, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let cfg = state.config.lock().unwrap();
+    Ok(config::SkillsDirs {
+        dirs: config::imported_skill_dirs(&home, &cfg.skills),
+    })
 }
 
 #[tauri::command]
 fn skills_config_set(
-    include_claude: bool,
+    dirs: Vec<String>,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<config::SkillsConfig, String> {
+) -> Result<config::SkillsDirs, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let mut cfg = state.config.lock().unwrap();
-    cfg.skills.include_claude = include_claude;
+    let saved = config::set_imported_skill_dirs(&home, &mut cfg.skills, &dirs)?;
     config::save(&state.path, &cfg)?;
-    Ok(cfg.skills.clone())
+    Ok(config::SkillsDirs { dirs: saved })
 }
 
 #[tauri::command]
@@ -652,6 +674,8 @@ pub fn run() {
             });
             Ok(())
         })
+        // Every name here must also be in permissions/app.toml. Once that file
+        // exists, a release build rejects any command it does not allow.
         .invoke_handler(tauri::generate_handler![
             config_get,
             privacy_get,

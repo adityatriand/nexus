@@ -1,6 +1,11 @@
 import type { SkillMeta } from "@/lib/tauri";
 
-const SOURCE_LABEL: Record<SkillMeta["source"], string> = { project: "project", nexus: "nexus", claude: "claude" };
+const SOURCE_LABEL: Record<SkillMeta["source"], string> = {
+  project: "project",
+  nexus: "yours",
+  import: "imported",
+  builtin: "built in",
+};
 
 type Props = {
   id: string;

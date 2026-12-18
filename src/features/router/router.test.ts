@@ -27,6 +27,7 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
     vision_model: null,
     trains_on_data: false,
     privacy_note: "",
+    key_guide: null,
     ...overrides,
   };
 }

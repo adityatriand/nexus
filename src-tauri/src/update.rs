@@ -59,7 +59,9 @@ fn parse_published(text: &str) -> (String, BTreeMap<String, String>) {
 
 fn looks_like_html(body: &[u8]) -> bool {
     let head = body.get(..64).unwrap_or(body);
-    let text = String::from_utf8_lossy(head).trim_start().to_ascii_lowercase();
+    let text = String::from_utf8_lossy(head)
+        .trim_start()
+        .to_ascii_lowercase();
     text.starts_with("<!doctype html") || text.starts_with("<html")
 }
 
@@ -74,7 +76,11 @@ fn html_confirm(body: &[u8]) -> Option<String> {
     let end = rest.find('"').unwrap_or(rest.len());
     let mut url = rest[..end].replace("&amp;", "&");
     if !url.contains("confirm=") {
-        url.push_str(if url.contains('?') { "&confirm=t" } else { "?confirm=t" });
+        url.push_str(if url.contains('?') {
+            "&confirm=t"
+        } else {
+            "?confirm=t"
+        });
     }
     Some(url)
 }
@@ -147,7 +153,11 @@ pub async fn check_update() -> Result<UpdateStatus, String> {
     };
     Ok(UpdateStatus {
         current,
-        latest: if latest.is_empty() { None } else { Some(latest) },
+        latest: if latest.is_empty() {
+            None
+        } else {
+            Some(latest)
+        },
         available: newer && file_id.is_some(),
         url: file_id.map(|id| drive_download_url(&id)),
         message,
@@ -162,7 +172,14 @@ struct UpdateProgress {
 }
 
 fn emit_progress(app: &AppHandle, received: u64, total: Option<u64>, phase: &'static str) {
-    let _ = app.emit("update-progress", UpdateProgress { received, total, phase });
+    let _ = app.emit(
+        "update-progress",
+        UpdateProgress {
+            received,
+            total,
+            phase,
+        },
+    );
 }
 
 async fn download_to(app: &AppHandle, url: &str, name: &str) -> Result<std::path::PathBuf, String> {
@@ -189,7 +206,11 @@ async fn download_to(app: &AppHandle, url: &str, name: &str) -> Result<std::path
             continue;
         }
         let total = resp.content_length();
-        let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("updates");
+        let dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| e.to_string())?
+            .join("updates");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(name);
         let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
@@ -239,16 +260,27 @@ fn install_dmg(dmg: std::path::PathBuf) -> Result<(), String> {
         }
         let dest = std::path::Path::new("/Applications/Nexus.app");
         let _ = std::fs::remove_dir_all(dest);
-        let copied = Command::new("ditto").arg(&src).arg(dest).status().map_err(|e| e.to_string())?;
+        let copied = Command::new("ditto")
+            .arg(&src)
+            .arg(dest)
+            .status()
+            .map_err(|e| e.to_string())?;
         if !copied.success() {
             return Err("Could not copy Nexus into Applications".into());
         }
-        let cleared = Command::new("xattr").args(["-cr"]).arg(dest).status().map_err(|e| e.to_string())?;
+        let cleared = Command::new("xattr")
+            .args(["-cr"])
+            .arg(dest)
+            .status()
+            .map_err(|e| e.to_string())?;
         if !cleared.success() {
             return Err("Could not clear the download quarantine".into());
         }
         let _ = std::process::Command::new("sh")
-            .args(["-c", "(sleep 0.8; open -n /Applications/Nexus.app) >/dev/null 2>&1 &"])
+            .args([
+                "-c",
+                "(sleep 0.8; open -n /Applications/Nexus.app) >/dev/null 2>&1 &",
+            ])
             .spawn();
         Ok(())
     })();

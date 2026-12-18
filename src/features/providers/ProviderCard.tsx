@@ -198,6 +198,7 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
           <Label htmlFor={`${provider.id}-key`} className="text-xs text-muted-foreground">
             API keys
           </Label>
+          {provider.key_guide && <p className="text-xs text-muted-foreground">{provider.key_guide}</p>}
           <Input
             id={`${provider.id}-key`}
             type="password"

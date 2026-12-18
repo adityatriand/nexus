@@ -277,7 +277,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
         <Textarea
           id="composer"
           rows={2}
-          placeholder="Ask about this repo, or type / for skills and commands"
+          placeholder="Ask about this repo, or type /brief to keep the turn small"
           className="min-h-10 resize-none border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           value={text}
           disabled={disabled}
