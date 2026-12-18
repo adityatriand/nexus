@@ -32,6 +32,9 @@ pub struct ProviderConfig {
     // more keys for the same provider; the router tries these after api_key
     #[serde(default)]
     pub extra_keys: Vec<String>,
+    // account id for each extra key, same order as extra_keys. Empty means the provider account id.
+    #[serde(default)]
+    pub extra_account_ids: Vec<String>,
     // extra model ids to try when the selected model is rate-limited
     #[serde(default)]
     pub fallback_models: Vec<String>,
@@ -76,6 +79,9 @@ pub struct SkillsConfig {
     /// Other folders to read. Each may contain skills/ and commands/, or be that folder itself.
     #[serde(default)]
     pub extra_dirs: Vec<String>,
+    /// When true, built-in skills are part of every action. Turn off to use only your own skills.
+    #[serde(default = "default_include_claude")]
+    pub builtin: bool,
 }
 
 fn default_include_claude() -> bool {
@@ -87,6 +93,7 @@ impl Default for SkillsConfig {
         Self {
             include_claude: true,
             extra_dirs: Vec::new(),
+            builtin: true,
         }
     }
 }
@@ -94,6 +101,7 @@ impl Default for SkillsConfig {
 #[derive(Serialize, Clone)]
 pub struct SkillsDirs {
     pub dirs: Vec<String>,
+    pub builtin: bool,
 }
 
 const MAX_SKILL_DIRS: usize = 8;
@@ -202,6 +210,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             extra_keys: vec![],
+            extra_account_ids: vec![],
             fallback_models: vec![],
             note: "Free · per-model limits".to_string(),
             trains_on_data: false, // overwritten by with_default_privacy
@@ -224,6 +233,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             extra_keys: vec![],
+            extra_account_ids: vec![],
             fallback_models: vec![],
             note: "Free · 10k neurons/day · needs account ID".to_string(),
             trains_on_data: false,
@@ -245,6 +255,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             extra_keys: vec![],
+            extra_account_ids: vec![],
             fallback_models: vec![],
             note: "AI Studio free tier".to_string(),
             trains_on_data: false,
@@ -266,6 +277,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec!["glm-4.7-flash".to_string(), "glm-4.5-flash".to_string()],
             extra_keys: vec![],
+            extra_account_ids: vec![],
             fallback_models: vec![],
             note: "Only *-flash models are free".to_string(),
             trains_on_data: false,
@@ -287,6 +299,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             vision_model: None,
             extra_models: vec![],
             extra_keys: vec![],
+            extra_account_ids: vec![],
             fallback_models: vec![],
             note: "Trial key · 1,000 calls/month".to_string(),
             trains_on_data: false,
@@ -464,6 +477,7 @@ pub struct ProviderView {
     pub key_hint: Option<String>,
     pub key_count: usize,
     pub key_hints: Vec<String>,
+    pub key_accounts: Vec<String>,
     pub model: String,
     pub free_models: Vec<String>,
     pub fallback_models: Vec<String>,
@@ -499,6 +513,17 @@ pub fn provider_keys(p: &ProviderConfig) -> Vec<String> {
 }
 
 fn set_keys(p: &mut ProviderConfig, keys: Vec<String>) {
+    let previous: Vec<(String, String)> = p
+        .extra_keys
+        .iter()
+        .cloned()
+        .zip(
+            p.extra_account_ids
+                .iter()
+                .cloned()
+                .chain(std::iter::repeat(String::new())),
+        )
+        .collect();
     let mut unique = Vec::new();
     for key in keys {
         let trimmed = key.trim().to_string();
@@ -506,8 +531,50 @@ fn set_keys(p: &mut ProviderConfig, keys: Vec<String>) {
             unique.push(trimmed);
         }
     }
-    p.api_key = unique.first().cloned().unwrap_or_default();
+    let new_primary = unique.first().cloned().unwrap_or_default();
+    if new_primary != p.api_key.trim() {
+        if let Some((_, account)) = previous.iter().find(|(key, _)| key.trim() == new_primary) {
+            let account = account.trim();
+            if !account.is_empty() {
+                p.account_id = Some(account.to_string());
+            }
+        }
+    }
+    p.api_key = new_primary;
     p.extra_keys = unique.into_iter().skip(1).collect();
+    p.extra_account_ids = p
+        .extra_keys
+        .iter()
+        .map(|key| {
+            previous
+                .iter()
+                .find(|(prev, _)| prev.trim() == key.trim())
+                .map(|(_, account)| account.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+}
+
+/// Account id the request URL should use for this key. Extra keys saved before per-key
+/// account ids existed keep using the provider's account id.
+pub fn account_for_key(p: &ProviderConfig, index: usize) -> Option<String> {
+    let own = if index == 0 {
+        p.account_id.clone().unwrap_or_default()
+    } else {
+        p.extra_account_ids
+            .get(index - 1)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let own = own.trim();
+    if !own.is_empty() {
+        return Some(own.to_string());
+    }
+    p.account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 /// Free chat models the router may try after the selected one is rate-limited.
@@ -575,6 +642,9 @@ impl From<&ProviderConfig> for ProviderView {
             key_hint: keys.first().and_then(|k| key_hint(k)),
             key_count: keys.len(),
             key_hints: keys.iter().filter_map(|k| key_hint(k)).collect(),
+            key_accounts: (0..keys.len())
+                .map(|index| account_for_key(p, index).unwrap_or_default())
+                .collect(),
             model: p.model.clone(),
             free_models: routable_models(p),
             fallback_models: p.fallback_models.clone(),
@@ -601,7 +671,7 @@ fn key_guide(id: &str) -> Option<String> {
             "https://console.groq.com/keys",
         ),
         "cloudflare" => (
-            "Create a Workers AI API token and paste it here. Copy the account ID into the field on this page. The token is shown once.",
+            "Create a Workers AI API token and paste it with the account ID it belongs to. A key from another account needs that account's ID. The token is shown once.",
             "https://developers.cloudflare.com/workers-ai/get-started/rest-api/",
         ),
         "gemini" => (
@@ -633,6 +703,7 @@ impl Config {
 pub struct ProviderPatch {
     pub api_key: Option<String>,
     pub add_key: Option<String>,
+    pub add_account_id: Option<String>,
     pub remove_key: Option<usize>,
     pub clear_keys: Option<bool>,
     pub add_model: Option<String>,
@@ -676,6 +747,15 @@ pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Resul
         if trimmed.is_empty() {
             return Err("key is empty".to_string());
         }
+        let account = patch
+            .add_account_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if provider.base_url.contains("{account_id}") && account.is_empty() {
+            return Err("this key needs the account ID it belongs to".to_string());
+        }
         let mut keys = provider_keys(provider);
         if keys.iter().any(|k| k == &trimmed) {
             return Err("that key is already saved".to_string());
@@ -683,8 +763,20 @@ pub fn apply_patch(config: &mut Config, id: &str, patch: ProviderPatch) -> Resul
         if keys.len() >= 8 {
             return Err("8 keys is the maximum for one provider".to_string());
         }
-        keys.push(trimmed);
+        keys.push(trimmed.clone());
         set_keys(provider, keys);
+        if provider.api_key == trimmed {
+            if !account.is_empty() {
+                provider.account_id = Some(account);
+            }
+        } else if let Some(pos) = provider.extra_keys.iter().position(|k| k == &trimmed) {
+            if provider.extra_account_ids.len() < provider.extra_keys.len() {
+                provider
+                    .extra_account_ids
+                    .resize(provider.extra_keys.len(), String::new());
+            }
+            provider.extra_account_ids[pos] = account;
+        }
     }
     if let Some(index) = patch.remove_key {
         let mut keys = provider_keys(provider);
@@ -806,6 +898,7 @@ pub fn add_custom(config: &mut Config, np: NewProvider) -> Result<String, String
         vision_model: None,
         extra_models: Vec::new(),
         extra_keys: Vec::new(),
+        extra_account_ids: Vec::new(),
         fallback_models: Vec::new(),
         note: "Custom OpenAI-compatible endpoint".to_string(),
         trains_on_data,
@@ -1172,6 +1265,84 @@ mod tests {
         .unwrap();
         assert_eq!(config.providers[0].api_key, "second-key-2222");
         assert!(config.providers[0].extra_keys.is_empty());
+    }
+
+    #[test]
+    fn cloudflare_key_from_another_account_keeps_that_account_id() {
+        let mut config = default_config();
+        apply_patch(
+            &mut config,
+            "cloudflare",
+            ProviderPatch {
+                api_key: Some("cf-key-a".to_string()),
+                account_id: Some("account-a".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        apply_patch(
+            &mut config,
+            "cloudflare",
+            ProviderPatch {
+                add_key: Some("cf-key-b".to_string()),
+                add_account_id: Some(" account-b ".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cf = config.providers.iter().find(|p| p.id == "cloudflare").unwrap();
+        assert_eq!(account_for_key(cf, 0).as_deref(), Some("account-a"));
+        assert_eq!(account_for_key(cf, 1).as_deref(), Some("account-b"));
+        apply_patch(
+            &mut config,
+            "cloudflare",
+            ProviderPatch {
+                remove_key: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cf = config.providers.iter().find(|p| p.id == "cloudflare").unwrap();
+        assert_eq!(cf.api_key, "cf-key-b");
+        assert_eq!(cf.account_id.as_deref(), Some("account-b"));
+        assert!(cf.extra_keys.is_empty());
+    }
+
+    #[test]
+    fn cloudflare_extra_key_without_account_id_is_rejected() {
+        let mut config = default_config();
+        apply_patch(
+            &mut config,
+            "cloudflare",
+            ProviderPatch {
+                api_key: Some("cf-key-a".to_string()),
+                account_id: Some("account-a".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = apply_patch(
+            &mut config,
+            "cloudflare",
+            ProviderPatch {
+                add_key: Some("cf-key-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("account ID"));
+        let cf = config.providers.iter().find(|p| p.id == "cloudflare").unwrap();
+        assert_eq!(provider_keys(cf).len(), 1);
+    }
+
+    #[test]
+    fn older_extra_key_still_uses_the_provider_account() {
+        let mut config = default_config();
+        let cf = config.providers.iter_mut().find(|p| p.id == "cloudflare").unwrap();
+        cf.api_key = "cf-key-a".to_string();
+        cf.extra_keys = vec!["cf-key-b".to_string()];
+        cf.account_id = Some("account-a".to_string());
+        assert_eq!(account_for_key(cf, 1).as_deref(), Some("account-a"));
     }
 
     #[test]

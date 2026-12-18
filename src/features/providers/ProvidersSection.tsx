@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { AddProviderDialog } from "@/features/providers/AddProviderDialog";
 import { ProviderCard } from "@/features/providers/ProviderCard";
 import type { ConfigView, ProviderPatch } from "@/lib/tauri";
@@ -11,7 +9,6 @@ export function ProvidersSection() {
   const [config, setConfig] = useState<ConfigView | null>(null);
   const [error, setError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [accountInput, setAccountInput] = useState("");
   const draggedId = useRef<string | null>(null);
 
   const reload = useCallback(async () => {
@@ -25,11 +22,6 @@ export function ProvidersSection() {
   useEffect(() => {
     reload();
   }, [reload]);
-
-  const cloudflare = config?.providers.find((p) => p.needs_account_id);
-  useEffect(() => {
-    setAccountInput(cloudflare?.account_id ?? "");
-  }, [cloudflare?.account_id]);
 
   const move = useCallback(
     async (id: string, direction: -1 | 1) => {
@@ -84,11 +76,6 @@ export function ProvidersSection() {
     }
   }, []);
 
-  const saveAccountId = async () => {
-    if (!cloudflare || accountInput === (cloudflare.account_id ?? "")) return;
-    await patch(cloudflare.id, { account_id: accountInput });
-  };
-
   return (
     <div className="flex flex-col gap-5">
       <header className="flex flex-wrap items-end gap-4">
@@ -122,24 +109,6 @@ export function ProvidersSection() {
             onRemove={() => remove(provider.id)}
           />
         ))}
-
-        {cloudflare && (
-          <div className="flex flex-wrap items-center gap-4 rounded-lg border border-dashed border-input bg-card p-3.5">
-            <span className="flex-1 text-sm text-muted-foreground">Cloudflare also needs your account ID (it is part of the URL).</span>
-            <div className="flex w-[22rem] max-w-full flex-col gap-1">
-              <Label htmlFor="cloudflare-account" className="text-xs text-muted-foreground">
-                Cloudflare account ID
-              </Label>
-              <Input
-                id="cloudflare-account"
-                className="h-9 font-mono text-sm"
-                value={accountInput}
-                onChange={(e) => setAccountInput(e.target.value)}
-                onBlur={saveAccountId}
-              />
-            </div>
-          </div>
-        )}
 
         <p className="text-xs text-muted-foreground">
             Drag rows to change the fallback order. Each provider can hold several keys. A rate limit tries the next key, then another free model, then the next provider.

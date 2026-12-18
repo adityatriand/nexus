@@ -9,6 +9,7 @@ export type ProviderView = {
   key_hint: string | null;
   key_count: number;
   key_hints: string[];
+  key_accounts: string[];
   model: string;
   free_models: string[];
   fallback_models: string[];
@@ -31,6 +32,7 @@ export type ConfigView = { providers: ProviderView[] };
 export type ProviderPatch = {
   api_key?: string;
   add_key?: string;
+  add_account_id?: string;
   remove_key?: number;
   clear_keys?: boolean;
   add_model?: string;
@@ -337,9 +339,9 @@ export type SkillMeta = {
   source: "project" | "nexus" | "import" | "builtin";
 };
 
-export type SkillList = { skills: SkillMeta[]; commands: SkillMeta[] };
+export type SkillList = { skills: SkillMeta[]; commands: SkillMeta[]; applied: string };
 
-export type SkillsConfig = { dirs: string[] };
+export type SkillsConfig = { dirs: string[]; builtin: boolean };
 
 export function skillsScan(): Promise<SkillList> {
   return invoke("skills_scan", {});
@@ -353,8 +355,8 @@ export function skillsConfigGet(): Promise<SkillsConfig> {
   return invoke("skills_config_get", {});
 }
 
-export function skillsConfigSet(dirs: string[]): Promise<SkillsConfig> {
-  return invoke("skills_config_set", { dirs });
+export function skillsConfigSet(dirs: string[], builtin: boolean): Promise<SkillsConfig> {
+  return invoke("skills_config_set", { dirs, builtin });
 }
 
 export type ChatMeta = {

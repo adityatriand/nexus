@@ -59,7 +59,9 @@ export const PLAN_MODE_RULES =
 
 // Only names + descriptions go in the prompt; the model loads the full body with use_skill (S-4).
 export function skillsPromptBlock(skills: SkillMeta[]): string {
-  const lines = skills.slice(0, 40).map((s) => `- ${s.name} — ${s.description.slice(0, 100)}`);
+  const listed = skills.filter((s) => s.source !== "builtin").slice(0, 40);
+  if (listed.length === 0) return "";
+  const lines = listed.map((s) => `- ${s.name} — ${s.description.slice(0, 100)}`);
   return ["Skills — call use_skill(name) when one fits the task:", ...lines].join("\n");
 }
 
@@ -80,7 +82,8 @@ function buildSystemPrompt(project: ProjectInfo, skills: SkillMeta[], planMode: 
   const parts = [AGENT_RULES, `Project: ${project.name}`, `Repo map:\n${project.repo_map}`];
   if (project.rules) parts.push(`Project rules:\n${project.rules}`);
   if (project.context.length > 0) parts.push(contextFoldersPromptBlock(project.context));
-  if (skills.length > 0) parts.push(skillsPromptBlock(skills));
+  const skillBlock = skillsPromptBlock(skills);
+  if (skillBlock) parts.push(skillBlock);
   if (planMode) parts.push(PLAN_MODE_RULES);
   return parts.join("\n\n");
 }
@@ -132,6 +135,7 @@ export type RunAgentOpts = {
   project: ProjectInfo | null;
   history: ChatMessage[];
   skills: SkillMeta[];
+  applied?: string;
   sessionGrants: { editsAllowed: boolean };
   commandAllowlist: string[];
   sessionId: string;
@@ -358,17 +362,19 @@ function isGemini(p: ProviderView): boolean {
 export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
   const planMode = opts.planMode ?? false;
+  const loadableSkills = opts.skills.filter((s) => s.source !== "builtin");
   const readOnlyTools = TOOLS.filter((t) => permissionOf(t.function.name) === "read");
   const tools = opts.project
     ? planMode
-      ? opts.skills.length > 0
+      ? loadableSkills.length > 0
         ? [...readOnlyTools, USE_SKILL_TOOL]
         : readOnlyTools
-      : opts.skills.length > 0
+      : loadableSkills.length > 0
         ? [...TOOLS, USE_SKILL_TOOL]
         : TOOLS
     : undefined;
-  const baseSystem = opts.project ? buildSystemPrompt(opts.project, opts.skills, planMode) : SYSTEM_PROMPT;
+  const baseSystem = opts.project ? buildSystemPrompt(opts.project, loadableSkills, planMode) : SYSTEM_PROMPT;
+  const activeSystem = opts.applied?.trim() ? `${baseSystem}\n\n${opts.applied.trim()}` : baseSystem;
   const apiMessagesAll: SendMessage[] = toSendMessages(opts.history);
   const apiMessages = stripOldImages(apiMessagesAll);
   let usage = opts.usage;
@@ -385,7 +391,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     const budget = Math.floor(provider.context_tokens * 0.7) - MAX_TOKENS;
     const model = needsVision ? (provider.vision_model ?? undefined) : undefined;
     if (provider.native_tools) {
-      const full: SendMessage[] = [{ role: "system", content: baseSystem }, ...apiMessages];
+      const full: SendMessage[] = [{ role: "system", content: activeSystem }, ...apiMessages];
       return {
         messages: toWireMessages(compact(full, budget, tools), { gemini: isGemini(provider) }),
         max_tokens: MAX_TOKENS,
@@ -393,7 +399,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
         ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
       };
     }
-    const system = tools && tools.length > 0 ? `${baseSystem}\n\n${protocolPrompt(tools)}` : baseSystem;
+    const system = tools && tools.length > 0 ? `${activeSystem}\n\n${protocolPrompt(tools)}` : activeSystem;
     const full: SendMessage[] = [{ role: "system", content: system }, ...toTextHistory(apiMessages)];
     return { messages: toWireMessages(compact(full, budget)), max_tokens: MAX_TOKENS, ...(model ? { model } : {}) };
   };

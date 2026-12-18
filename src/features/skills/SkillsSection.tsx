@@ -3,6 +3,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import type { SkillList, SkillMeta } from "@/lib/tauri";
 import { skillsConfigGet, skillsConfigSet, skillsScan } from "@/lib/tauri";
 
@@ -42,8 +44,9 @@ function SkillGroup({ title, items }: { title: string; items: SkillMeta[] }) {
 }
 
 export function SkillsSection() {
-  const [list, setList] = useState<SkillList>({ skills: [], commands: [] });
+  const [list, setList] = useState<SkillList>({ skills: [], commands: [], applied: "" });
   const [dirs, setDirs] = useState<string[]>([]);
+  const [builtin, setBuiltin] = useState(true);
   const [error, setError] = useState("");
 
   const reload = useCallback(async () => {
@@ -57,21 +60,27 @@ export function SkillsSection() {
 
   useEffect(() => {
     skillsConfigGet()
-      .then((c) => setDirs(c.dirs))
+      .then((c) => {
+        setDirs(c.dirs);
+        setBuiltin(c.builtin);
+      })
       .catch((e) => setError(String(e)));
     reload();
   }, [reload]);
 
-  const saveDirs = async (next: string[]) => {
+  const saveConfig = async (nextDirs: string[], nextBuiltin: boolean) => {
     try {
-      const saved = await skillsConfigSet(next);
+      const saved = await skillsConfigSet(nextDirs, nextBuiltin);
       setDirs(saved.dirs);
+      setBuiltin(saved.builtin);
       setError("");
       await reload();
     } catch (e) {
       setError(String(e));
     }
   };
+
+  const saveDirs = (next: string[]) => saveConfig(next, builtin);
 
   const addFolder = async () => {
     const picked = await openDialog({ directory: true, multiple: false });
@@ -89,11 +98,18 @@ export function SkillsSection() {
       <p className="text-sm text-muted-foreground">
         Folders of <code className="font-mono text-foreground">SKILL.md</code> skills and command{" "}
         <code className="font-mono text-foreground">.md</code> files. Type <code className="font-mono text-primary">/name</code> in the
-        composer. <code className="font-mono text-foreground">/brief</code>, <code className="font-mono text-foreground">/ask</code>,{" "}
+        composer. Built-in skills <code className="font-mono text-foreground">small-edits</code> and{" "}
+        <code className="font-mono text-foreground">short-replies</code> apply on every action until you turn them off.{" "}
+        <code className="font-mono text-foreground">/brief</code>, <code className="font-mono text-foreground">/ask</code>,{" "}
         <code className="font-mono text-foreground">/fix</code>, <code className="font-mono text-foreground">/review</code>, and{" "}
-        <code className="font-mono text-foreground">/locate</code> are built in and keep a turn small. A file with the same name in{" "}
+        <code className="font-mono text-foreground">/locate</code> stay available while built-in skills are on. A file with the same name in{" "}
         <code className="font-mono text-foreground">~/.nexus</code> replaces the built-in one.
       </p>
+
+      <Label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-muted-foreground">
+        <Switch checked={builtin} onCheckedChange={(checked) => void saveConfig(dirs, checked)} />
+        {builtin ? "Built-in skills · on" : "Built-in skills · off, only your own skills"}
+      </Label>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <div className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3.5">

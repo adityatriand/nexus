@@ -98,7 +98,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
 
   const [project, setProject] = useState<ProjectInfo | null>(null);
   const [projectError, setProjectError] = useState("");
-  const [skills, setSkills] = useState<SkillList>({ skills: [], commands: [] });
+  const [skills, setSkills] = useState<SkillList>({ skills: [], commands: [], applied: "" });
   const loadSkills = useCallback(() => {
     skillsScan()
       .then(setSkills)
@@ -403,6 +403,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         project: activeProject,
         history,
         skills: skills.skills,
+        applied: skills.applied,
         sessionGrants: sessionGrantsRef.current,
         commandAllowlist,
         sessionId,
@@ -490,7 +491,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       await persistSession();
       await runAgentAndCheck([...base, followup], activeProject, sessionId, round + 1, files, commands);
     },
-    [commandAllowlist, dispatch, onStatus, persistSession, privacy.effective, providers, requestApproval, runCheckCard, skills.skills, usage, refreshChanges],
+    [commandAllowlist, dispatch, onStatus, persistSession, privacy.effective, providers, requestApproval, runCheckCard, skills.applied, skills.skills, usage, refreshChanges],
   );
 
   const handleSend = useCallback(

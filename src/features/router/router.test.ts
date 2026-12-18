@@ -13,6 +13,7 @@ function provider(overrides: Partial<ProviderView> & { id: string }): ProviderVi
     key_hint: null,
     key_count: overrides.key_count ?? (hasKey ? 1 : 0),
     key_hints: overrides.key_hints ?? [],
+    key_accounts: overrides.key_accounts ?? [],
     model,
     free_models: overrides.free_models ?? [model],
     fallback_models: overrides.fallback_models ?? [],

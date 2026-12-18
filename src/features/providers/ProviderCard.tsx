@@ -85,13 +85,22 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
   const [expanded, setExpanded] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [keyInput, setKeyInput] = useState("");
+  const [accountInput, setAccountInput] = useState(provider.account_id ?? "");
   const [extraKey, setExtraKey] = useState("");
+  const [extraAccount, setExtraAccount] = useState("");
+  const [extraError, setExtraError] = useState("");
   const [modelInput, setModelInput] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [testError, setTestError] = useState("");
+
+  const saveAccount = async () => {
+    const next = accountInput.trim();
+    if (next === (provider.account_id ?? "")) return;
+    await onPatch({ account_id: next });
+  };
 
   const saveKey = async () => {
     if (!keyInput.trim()) return;
@@ -101,9 +110,16 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
 
   const addExtraKey = async () => {
     const trimmed = extraKey.trim();
+    const account = extraAccount.trim();
     if (!trimmed) return;
-    await onPatch({ add_key: trimmed });
+    if (provider.needs_account_id && !account) {
+      setExtraError("Paste the account ID this key belongs to");
+      return;
+    }
+    setExtraError("");
+    await onPatch({ add_key: trimmed, add_account_id: account || undefined });
     setExtraKey("");
+    setExtraAccount("");
   };
 
   const addFallbackModel = async () => {
@@ -116,6 +132,8 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
   const clearKey = async () => {
     setKeyInput("");
     setExtraKey("");
+    setExtraAccount("");
+    setExtraError("");
     await onPatch({ clear_keys: true });
   };
 
@@ -199,21 +217,39 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
             API keys
           </Label>
           {provider.key_guide && <p className="text-xs text-muted-foreground">{provider.key_guide}</p>}
-          <Input
-            id={`${provider.id}-key`}
-            type="password"
-            className="h-9 font-mono text-sm"
-            placeholder={provider.key_hint ?? "Paste API key"}
-            value={keyInput}
-            onChange={(e) => setKeyInput(e.target.value)}
-            onBlur={saveKey}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") saveKey();
-            }}
-          />
+          <div className="flex gap-2">
+            <Input
+              id={`${provider.id}-key`}
+              type="password"
+              className="h-9 min-w-0 flex-1 font-mono text-sm"
+              placeholder={provider.key_hint ?? "Paste API key"}
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value)}
+              onBlur={saveKey}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") saveKey();
+              }}
+            />
+            {provider.needs_account_id && (
+              <Input
+                id={`${provider.id}-account`}
+                className="h-9 min-w-0 flex-1 font-mono text-sm"
+                placeholder="Account ID"
+                value={accountInput}
+                onChange={(e) => setAccountInput(e.target.value)}
+                onBlur={() => void saveAccount()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void saveAccount();
+                }}
+              />
+            )}
+          </div>
           {provider.key_hints.slice(1).map((hint, index) => (
             <div key={`${hint}-${index}`} className="flex items-center justify-between gap-2">
-              <span className="truncate font-mono text-xs text-muted-foreground">{hint}</span>
+              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                {hint}
+                {provider.needs_account_id && provider.key_accounts[index + 1] ? ` · ${provider.key_accounts[index + 1]}` : ""}
+              </span>
               <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => void onPatch({ remove_key: index + 1 })}>
                 Remove
               </Button>
@@ -231,10 +267,23 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
                 if (e.key === "Enter") void addExtraKey();
               }}
             />
+            {provider.needs_account_id && (
+              <Input
+                id={`${provider.id}-extra-account`}
+                className="h-9 font-mono text-sm"
+                placeholder="Account ID"
+                value={extraAccount}
+                onChange={(e) => setExtraAccount(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addExtraKey();
+                }}
+              />
+            )}
             <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" onClick={() => void addExtraKey()}>
               Add
             </Button>
           </div>
+          {extraError && <p className="text-xs text-destructive">{extraError}</p>}
         </div>
 
         <div className="flex w-60 shrink-0 flex-col gap-1">

@@ -311,18 +311,25 @@ fn skills_ctx(
         std::path::PathBuf,
         Option<std::path::PathBuf>,
         Vec<std::path::PathBuf>,
+        bool,
     ),
     String,
 > {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let extras = {
+    let (extras, builtin) = {
         let cfg = state.config.lock().unwrap();
-        config::imported_skill_dirs(&home, &cfg.skills)
+        let extras = config::imported_skill_dirs(&home, &cfg.skills)
             .into_iter()
             .map(std::path::PathBuf::from)
-            .collect()
+            .collect();
+        (extras, cfg.skills.builtin)
     };
-    Ok((home, state.project.lock().unwrap().clone(), extras))
+    Ok((
+        home,
+        state.project.lock().unwrap().clone(),
+        extras,
+        builtin,
+    ))
 }
 
 #[tauri::command]
@@ -330,8 +337,13 @@ fn skills_scan(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<skills::SkillList, String> {
-    let (home, project, extras) = skills_ctx(&app, &state)?;
-    Ok(skills::scan(&home, project.as_deref(), &extras))
+    let (home, project, extras, builtin) = skills_ctx(&app, &state)?;
+    Ok(skills::scan(
+        &home,
+        project.as_deref(),
+        &extras,
+        builtin,
+    ))
 }
 
 #[tauri::command]
@@ -340,8 +352,8 @@ fn skills_read(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let (home, project, extras) = skills_ctx(&app, &state)?;
-    skills::read(&home, project.as_deref(), &extras, &id)
+    let (home, project, extras, builtin) = skills_ctx(&app, &state)?;
+    skills::read(&home, project.as_deref(), &extras, builtin, &id)
 }
 
 #[tauri::command]
@@ -353,20 +365,28 @@ fn skills_config_get(
     let cfg = state.config.lock().unwrap();
     Ok(config::SkillsDirs {
         dirs: config::imported_skill_dirs(&home, &cfg.skills),
+        builtin: cfg.skills.builtin,
     })
 }
 
 #[tauri::command]
 fn skills_config_set(
     dirs: Vec<String>,
+    builtin: Option<bool>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<config::SkillsDirs, String> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let mut cfg = state.config.lock().unwrap();
     let saved = config::set_imported_skill_dirs(&home, &mut cfg.skills, &dirs)?;
+    if let Some(builtin) = builtin {
+        cfg.skills.builtin = builtin;
+    }
     config::save(&state.path, &cfg)?;
-    Ok(config::SkillsDirs { dirs: saved })
+    Ok(config::SkillsDirs {
+        dirs: saved,
+        builtin: cfg.skills.builtin,
+    })
 }
 
 #[tauri::command]
@@ -575,6 +595,9 @@ async fn llm_chat(
             .get(index)
             .cloned()
             .ok_or_else(|| format!("No API key for {}", provider.name))?;
+        if let Some(account) = config::account_for_key(&provider, index) {
+            provider.account_id = Some(account);
+        }
         let extra_keys = cfg
             .providers
             .iter()

@@ -19,6 +19,8 @@ pub struct SkillMeta {
 pub struct SkillList {
     pub skills: Vec<SkillMeta>,
     pub commands: Vec<SkillMeta>,
+    /// Built-in skill text already in force. Empty when built-in skills are off, or a same-named skill replaced each one.
+    pub applied: String,
 }
 
 struct Found {
@@ -34,6 +36,22 @@ struct Builtin {
     argument_hint: Option<&'static str>,
     body: &'static str,
 }
+
+/// Short skills whose text is placed in the prompt, so they apply on every action.
+const BUILTIN_SKILLS: &[Builtin] = &[
+    Builtin {
+        name: "small-edits",
+        description: "Smallest change, no extra refactor",
+        argument_hint: None,
+        body: "Change only what was asked. Do not refactor, reformat, or add features. Read a file before you edit it, and only the files you will change.",
+    },
+    Builtin {
+        name: "short-replies",
+        description: "No preamble, no recap",
+        argument_hint: None,
+        body: "No preamble and no recap. Do not paste file contents you already read. End with the files you changed and whether the check passed.",
+    },
+];
 
 /// Short slash commands. They are not in the system prompt; typing one replaces a long request.
 const BUILTINS: &[Builtin] = &[
@@ -346,7 +364,47 @@ fn scan_commands(dir: &Path, source: &str) -> Vec<(String, Found)> {
     out
 }
 
-fn scan_all(home: &Path, project: Option<&Path>, extra_dirs: &[PathBuf]) -> (Vec<Found>, Vec<Found>) {
+fn builtin_found(kind: &str, item: &Builtin) -> Found {
+    Found {
+        meta: SkillMeta {
+            id: format!("{kind}:builtin:{}", item.name),
+            kind: kind.to_string(),
+            name: item.name.to_string(),
+            description: item.description.to_string(),
+            argument_hint: item.argument_hint.map(str::to_string),
+            source: "builtin".to_string(),
+        },
+        path: PathBuf::new(),
+        body: Some(item.body.to_string()),
+    }
+}
+
+fn applied_text(skills: &HashMap<String, Found>) -> String {
+    let lines: Vec<String> = BUILTIN_SKILLS
+        .iter()
+        .filter(|item| {
+            skills
+                .get(item.name)
+                .is_some_and(|found| found.meta.source == "builtin")
+        })
+        .map(|item| format!("- {}: {}", item.name, item.body))
+        .collect();
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Built-in skills are on. Follow them on every action:\n{}",
+            lines.join("\n")
+        )
+    }
+}
+
+fn scan_all(
+    home: &Path,
+    project: Option<&Path>,
+    extra_dirs: &[PathBuf],
+    builtin: bool,
+) -> (Vec<Found>, Vec<Found>, String) {
     let mut skills: HashMap<String, Found> = HashMap::new();
     let mut commands: HashMap<String, Found> = HashMap::new();
     for root in roots(home, project, extra_dirs) {
@@ -357,35 +415,42 @@ fn scan_all(home: &Path, project: Option<&Path>, extra_dirs: &[PathBuf]) -> (Vec
             commands.entry(name).or_insert(found);
         }
     }
-    // A command on disk with the same name wins, so people can replace a built-in.
-    for item in BUILTINS {
-        commands
-            .entry(item.name.to_string())
-            .or_insert_with(|| Found {
-                meta: SkillMeta {
-                    id: format!("command:builtin:{}", item.name),
-                    kind: "command".to_string(),
-                    name: item.name.to_string(),
-                    description: item.description.to_string(),
-                    argument_hint: item.argument_hint.map(str::to_string),
-                    source: "builtin".to_string(),
-                },
-                path: PathBuf::new(),
-                body: Some(item.body.to_string()),
-            });
+    // A file on disk with the same name wins, so people can replace a built-in.
+    if builtin {
+        for item in BUILTIN_SKILLS {
+            skills
+                .entry(item.name.to_string())
+                .or_insert_with(|| builtin_found("skill", item));
+        }
+        for item in BUILTINS {
+            commands
+                .entry(item.name.to_string())
+                .or_insert_with(|| builtin_found("command", item));
+        }
     }
+    let applied = if builtin {
+        applied_text(&skills)
+    } else {
+        String::new()
+    };
     let mut skills: Vec<Found> = skills.into_values().collect();
     let mut commands: Vec<Found> = commands.into_values().collect();
     skills.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
     commands.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
-    (skills, commands)
+    (skills, commands, applied)
 }
 
-pub fn scan(home: &Path, project: Option<&Path>, extra_dirs: &[PathBuf]) -> SkillList {
-    let (skills, commands) = scan_all(home, project, extra_dirs);
+pub fn scan(
+    home: &Path,
+    project: Option<&Path>,
+    extra_dirs: &[PathBuf],
+    builtin: bool,
+) -> SkillList {
+    let (skills, commands, applied) = scan_all(home, project, extra_dirs, builtin);
     SkillList {
         skills: skills.into_iter().map(|f| f.meta).collect(),
         commands: commands.into_iter().map(|f| f.meta).collect(),
+        applied,
     }
 }
 
@@ -393,9 +458,10 @@ pub fn read(
     home: &Path,
     project: Option<&Path>,
     extra_dirs: &[PathBuf],
+    builtin: bool,
     id: &str,
 ) -> Result<String, String> {
-    let (skills, commands) = scan_all(home, project, extra_dirs);
+    let (skills, commands, _) = scan_all(home, project, extra_dirs, builtin);
     let found = skills
         .into_iter()
         .chain(commands)
@@ -470,22 +536,22 @@ mod tests {
             "---\ndescription: from claude\n---\nbody",
         );
         let extra = [home.join(".claude")];
-        let list = scan(&home, Some(&project), &extra);
-        assert_eq!(list.skills.len(), 1);
-        assert_eq!(list.skills[0].source, "project");
-        assert_eq!(list.skills[0].description, "from project");
+        let list = scan(&home, Some(&project), &extra, true);
+        let alpha = list.skills.iter().find(|s| s.name == "alpha").unwrap();
+        assert_eq!(alpha.source, "project");
+        assert_eq!(alpha.description, "from project");
     }
 
     #[test]
     fn extra_dir_is_opt_in_and_labeled_import() {
         let home = temp_dir();
         write(&home.join(".claude/skills/only-claude/SKILL.md"), "body");
-        let list = scan(&home, None, &[]);
-        assert!(list.skills.is_empty());
+        let list = scan(&home, None, &[], true);
+        assert!(list.skills.iter().all(|s| s.source == "builtin"));
         let extra = [home.join(".claude")];
-        let list = scan(&home, None, &extra);
-        assert_eq!(list.skills.len(), 1);
-        assert_eq!(list.skills[0].source, "import");
+        let list = scan(&home, None, &extra, true);
+        let imported = list.skills.iter().find(|s| s.name == "only-claude").unwrap();
+        assert_eq!(imported.source, "import");
     }
 
     #[test]
@@ -497,10 +563,9 @@ mod tests {
             "---\ndescription: mine\n---\nbody",
         );
         let extra = [folder];
-        let list = scan(&home, None, &extra);
-        assert_eq!(list.skills.len(), 1);
-        assert_eq!(list.skills[0].name, "mine");
-        assert_eq!(list.skills[0].source, "import");
+        let list = scan(&home, None, &extra, true);
+        let mine = list.skills.iter().find(|s| s.name == "mine").unwrap();
+        assert_eq!(mine.source, "import");
     }
 
     #[test]
@@ -515,9 +580,9 @@ mod tests {
             &project.join(".claude/skills/alpha/SKILL.md"),
             "---\ndescription: from claude layout\n---\nbody",
         );
-        let list = scan(&home, Some(&project), &[]);
-        assert_eq!(list.skills.len(), 1);
-        assert_eq!(list.skills[0].description, "from nexus layout");
+        let list = scan(&home, Some(&project), &[], true);
+        let alpha = list.skills.iter().find(|s| s.name == "alpha").unwrap();
+        assert_eq!(alpha.description, "from nexus layout");
     }
 
     #[test]
@@ -527,7 +592,7 @@ mod tests {
             &home.join(".nexus/commands/pr/summary.md"),
             "---\ndescription: summarise a pr\n---\nbody",
         );
-        let list = scan(&home, None, &[]);
+        let list = scan(&home, None, &[], true);
         let found = list
             .commands
             .iter()
@@ -561,7 +626,7 @@ mod tests {
             &home.join(".nexus/skills/beta/SKILL.md"),
             "---\nname: beta\n---\n\n  First real line  \nSecond line",
         );
-        let list = scan(&home, None, &[]);
+        let list = scan(&home, None, &[], true);
         assert_eq!(list.skills[0].description, "First real line");
     }
 
@@ -573,7 +638,7 @@ mod tests {
             &home.join(".nexus/commands/big.md"),
             &format!("---\ndescription: d\n---\n{}", long_body),
         );
-        let list = scan(&home, None, &[]);
+        let list = scan(&home, None, &[], true);
         let id = list
             .commands
             .iter()
@@ -581,15 +646,42 @@ mod tests {
             .expect("big command")
             .id
             .clone();
-        let text = read(&home, None, &[], &id).unwrap();
+        let text = read(&home, None, &[], true, &id).unwrap();
         assert!(text.ends_with("\n… (truncated)"));
         assert!(text.chars().count() <= MAX_READ_CHARS + "\n… (truncated)".chars().count());
     }
 
     #[test]
+    fn builtin_skills_apply_until_turned_off() {
+        let home = temp_dir();
+        let on = scan(&home, None, &[], true);
+        assert!(on.applied.contains("small-edits"));
+        assert!(on.applied.contains("short-replies"));
+        assert!(on.skills.iter().any(|s| s.name == "small-edits" && s.source == "builtin"));
+        let off = scan(&home, None, &[], false);
+        assert!(off.applied.is_empty());
+        assert!(off.skills.iter().all(|s| s.source != "builtin"));
+        assert!(off.commands.iter().all(|c| c.source != "builtin"));
+    }
+
+    #[test]
+    fn user_skill_replaces_the_builtin_one() {
+        let home = temp_dir();
+        write(
+            &home.join(".nexus/skills/small-edits/SKILL.md"),
+            "---\ndescription: my edits\n---\nUse my skill.\n",
+        );
+        let list = scan(&home, None, &[], true);
+        let skill = list.skills.iter().find(|s| s.name == "small-edits").unwrap();
+        assert_eq!(skill.source, "nexus");
+        assert!(!list.applied.contains("Change only what was asked"));
+        assert!(list.applied.contains("short-replies"));
+    }
+
+    #[test]
     fn builtin_commands_are_always_listed_and_readable() {
         let home = temp_dir();
-        let list = scan(&home, None, &[]);
+        let list = scan(&home, None, &[], true);
         let brief = list
             .commands
             .iter()
@@ -597,7 +689,7 @@ mod tests {
             .expect("brief");
         assert_eq!(brief.source, "builtin");
         assert_eq!(brief.kind, "command");
-        let text = read(&home, None, &[], &brief.id).unwrap();
+        let text = read(&home, None, &[], true, &brief.id).unwrap();
         assert!(text.contains("$ARGUMENTS") || text.contains("6 lines"));
         assert!(!text.starts_with("---"));
     }
@@ -609,11 +701,11 @@ mod tests {
             &home.join(".nexus/commands/brief.md"),
             "---\ndescription: my brief\n---\nUse my version.\n",
         );
-        let list = scan(&home, None, &[]);
+        let list = scan(&home, None, &[], true);
         let briefs: Vec<_> = list.commands.iter().filter(|c| c.name == "brief").collect();
         assert_eq!(briefs.len(), 1);
         assert_eq!(briefs[0].source, "nexus");
-        let text = read(&home, None, &[], &briefs[0].id).unwrap();
+        let text = read(&home, None, &[], true, &briefs[0].id).unwrap();
         assert!(text.contains("Use my version."));
     }
 
@@ -621,7 +713,7 @@ mod tests {
     fn read_unknown_id_errors() {
         let home = temp_dir();
         assert_eq!(
-            read(&home, None, &[], "skill:nexus:nope").unwrap_err(),
+            read(&home, None, &[], true, "skill:nexus:nope").unwrap_err(),
             "unknown skill or command"
         );
     }
@@ -633,8 +725,8 @@ mod tests {
         write(&outside.join("SKILL.md"), "body");
         fs::create_dir_all(home.join(".nexus/skills")).unwrap();
         std::os::unix::fs::symlink(&outside, home.join(".nexus/skills/linked")).unwrap();
-        let list = scan(&home, None, &[]);
-        assert!(list.skills.is_empty());
+        let list = scan(&home, None, &[], true);
+        assert!(list.skills.iter().all(|s| s.source == "builtin"));
     }
 }
 
@@ -645,7 +737,7 @@ mod tests {
 fn real_home_scan() {
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
     let extra = [home.join(".claude")];
-    let list = scan(&home, None, &extra);
+    let list = scan(&home, None, &extra, true);
     println!(
         "skills {} commands {}",
         list.skills.len(),
