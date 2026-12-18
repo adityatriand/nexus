@@ -8,7 +8,7 @@
 **A desktop coding agent that runs on free LLM APIs.**<br />
 Reads your repo, proposes edits and commands you allow or deny, and switches between free providers when one hits its rate limit.
 
-![Version](https://img.shields.io/badge/version-1.0.1-5b8cff)
+![Version](https://img.shields.io/badge/version-1.0.2-5b8cff)
 ![Platform](https://img.shields.io/badge/platform-macOS%2013.3%2B-0e1116)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=white)
