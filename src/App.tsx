@@ -51,11 +51,8 @@ export default function App() {
   return (
     <>
       <div className="flex h-full overflow-hidden">
-        {page === "workspace" ? (
-          <WorkspacePage ref={workspaceRef} onOpenSettings={openSettings} onProjectChange={setOpenProject} />
-        ) : (
-          <SettingsPage section={settingsSection} onBack={() => setPage("workspace")} project={openProject} />
-        )}
+        <WorkspacePage ref={workspaceRef} onOpenSettings={openSettings} onProjectChange={setOpenProject} active={page === "workspace"} />
+        {page === "settings" && <SettingsPage section={settingsSection} onBack={() => setPage("workspace")} project={openProject} />}
       </div>
       {splash && <Splash onDone={hideSplash} />}
     </>

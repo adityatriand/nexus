@@ -81,6 +81,7 @@ export type ChatBodyMessage = {
   content: string | ContentPart[];
   tool_calls?: OpenAiToolCall[];
   tool_call_id?: string;
+  reasoning?: string;
 };
 
 export type ChatBody = {
@@ -181,6 +182,8 @@ export type ChatMessage = {
   created_at: number;
   tool_calls?: { id: string; name: string; args: string; signature?: string }[];
   tool_call_id?: string;
+  // gpt-oss's reasoning text (Groq), kept so it can be sent back on the next turn; never shown in the UI
+  reasoning?: string;
   tool?: ToolCard;
   // true for a plan-mode final answer, so it can show Approve plan / Edit plan
   plan?: boolean;

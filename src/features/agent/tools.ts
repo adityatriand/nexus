@@ -128,7 +128,10 @@ export function capResult(text: string): string {
 // Runs the three read-only tools directly (no approval gate) and formats the result as plain text.
 export async function execRead(name: string, args: Record<string, unknown>): Promise<string> {
   if (name === "read_file") {
-    const r = await fsRead(args.path as string, args.start as number | undefined, args.end as number | undefined);
+    // some models send line_start/line_end instead of start/end; accept both
+    const start = (args.start ?? args.line_start) as number | undefined;
+    const end = (args.end ?? args.line_end) as number | undefined;
+    const r = await fsRead(args.path as string, start, end);
     return capResult(r.text);
   }
   if (name === "list_dir") {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deltaText } from "./deltaText";
+import { deltaText, finishReason } from "./deltaText";
 
 describe("deltaText", () => {
   it("returns the delta content from a normal chunk", () => {
@@ -18,5 +18,16 @@ describe("deltaText", () => {
     expect(deltaText(null)).toBe("");
     expect(deltaText("not json")).toBe("");
     expect(deltaText(42)).toBe("");
+  });
+});
+
+describe("finishReason", () => {
+  it("returns choices[0].finish_reason when present", () => {
+    expect(finishReason({ choices: [{ finish_reason: "stop" }] })).toBe("stop");
+  });
+
+  it("returns null when absent", () => {
+    expect(finishReason({ choices: [{}] })).toBeNull();
+    expect(finishReason(null)).toBeNull();
   });
 });

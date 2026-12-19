@@ -72,9 +72,14 @@ function doneMessage(
 
 export type WorkspaceHandle = { newSession: () => void; stop: () => void; isRunning: () => boolean };
 
-type Props = { onOpenSettings: (section?: string) => void; onProjectChange?: (project: { name: string; root: string } | null) => void };
+type Props = {
+  onOpenSettings: (section?: string) => void;
+  onProjectChange?: (project: { name: string; root: string } | null) => void;
+  // false while Settings is showing: the page stays mounted (so a running turn keeps going) but hidden
+  active: boolean;
+};
 
-export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function WorkspacePage({ onOpenSettings, onProjectChange }, ref) {
+export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function WorkspacePage({ onOpenSettings, onProjectChange, active }, ref) {
   const { state, dispatch } = useChatStore();
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [usage, setUsage] = useState<Usage>({});
@@ -122,14 +127,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   useEffect(() => {
     currentRef.current = state.current;
   }, [state.current]);
-
-  useEffect(() => {
-    configGet().then((c) => setProviders(c.providers));
-    sessionsList().then((s) => dispatch({ type: "sessions", sessions: s }));
-    usageLoad().then((u) => setUsage(u as Usage));
-    permsGet().then((p) => setCommandAllowlist(p.command_allowlist));
-    loadSkills();
-  }, [dispatch, loadSkills]);
+  // true once this page has been shown at least once, so re-activating it (e.g. back from Settings) doesn't redo first-load work
+  const everActivatedRef = useRef(false);
 
   // privacy_get reflects whichever project is open in Rust state, so re-read it whenever that changes
   useEffect(() => {
@@ -140,7 +139,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   }, [project, onProjectChange]);
 
   const persistSession = useCallback(async () => {
-    if (currentRef.current) await sessionSave(currentRef.current);
+    // bump updated_at on every save so the sidebar's most-recently-active chat sorts first
+    if (currentRef.current) await sessionSave({ ...currentRef.current, updated_at: Date.now() });
   }, []);
 
   const refreshChanges = useCallback(async (sessionId?: string) => {
@@ -203,6 +203,23 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     },
     [dispatch, loadSkills, refreshChanges, scrollToBottom],
   );
+
+  // Runs when the page becomes visible: always on first activation; on later ones (e.g. back from Settings) it
+  // only reloads providers/perms/skills/sessions, since a usage reload mid-turn would overwrite in-memory counts.
+  useEffect(() => {
+    if (!active) return;
+    configGet().then((c) => setProviders(c.providers));
+    permsGet().then((p) => setCommandAllowlist(p.command_allowlist));
+    loadSkills();
+    const firstActivation = !everActivatedRef.current;
+    everActivatedRef.current = true;
+    if (firstActivation) usageLoad().then((u) => setUsage(u as Usage));
+    sessionsList().then((sessions) => {
+      dispatch({ type: "sessions", sessions });
+      // reopen the last chat on launch, the same way clicking it in the Sidebar would
+      if (firstActivation && !currentRef.current && sessions.length > 0) handleOpen(sessions[0].id);
+    });
+  }, [active, dispatch, loadSkills, handleOpen]);
 
   const handleDelete = useCallback(
     async (id: string) => {
@@ -564,7 +581,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     pick(providers, usage, Date.now(), { invalid: invalidView, tried: new Set(), pinned: state.current.pinned_provider, privacyGuard: privacy.effective });
 
   return (
-    <div className="flex h-full min-h-0 w-full overflow-hidden">
+    <div className={`flex h-full min-h-0 w-full overflow-hidden${active ? "" : " hidden"}`}>
       <aside className="hidden shrink-0 border-r border-border bg-card lg:block lg:w-60">
         <Sidebar
           sessions={state.sessions}

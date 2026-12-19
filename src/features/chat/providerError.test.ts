@@ -41,4 +41,9 @@ describe("humanizeProviderError", () => {
   it("passes through a plain-text (non-JSON) body", () => {
     expect(humanizeProviderError(400, "service unavailable")).toBe("service unavailable");
   });
+
+  it("unwraps Gemini's array-wrapped error body", () => {
+    const body = '[{"error":{"code":400,"message":"bad tool message","status":"INVALID_ARGUMENT"}}]';
+    expect(humanizeProviderError(400, body)).toBe("bad tool message");
+  });
 });

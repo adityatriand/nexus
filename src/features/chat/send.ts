@@ -2,7 +2,7 @@
 import { parseToolBlock } from "@/features/agent/textProtocol";
 import { accumulate, EMPTY_STATE, finish } from "@/features/agent/toolCalls";
 import { humanizeProviderError } from "@/features/chat/providerError";
-import { deltaText } from "@/features/providers/deltaText";
+import { deltaText, finishReason, reasoningDelta } from "@/features/providers/deltaText";
 import { budgetKey, classify, pick, recordFallback, recordResult, recordSend, slotKey, modelKey, type Usage } from "@/features/router/router";
 import type { ChatBody, ChatBodyMessage, ContentPart, ProviderView } from "@/lib/tauri";
 import { llmChat, routerLog, usageSave } from "@/lib/tauri";
@@ -19,12 +19,13 @@ export type SendMessage = {
   images?: string[];
   tool_calls?: { id: string; name: string; args: string; signature?: string }[];
   tool_call_id?: string;
+  reasoning?: string;
 };
 
 export type ToolCall = { id: string; name: string; args: string };
 
 export type SendResult =
-  | { ok: true; provider: string; model: string; ttftMs: number | null; toolCalls: ToolCall[]; redacted: number }
+  | { ok: true; provider: string; model: string; ttftMs: number | null; toolCalls: ToolCall[]; redacted: number; reasoning?: string }
   | { ok: false; cancelled: true }
   | { ok: false; cancelled: false; until: number | null };
 
@@ -40,10 +41,12 @@ function wireContent(m: SendMessage): string | ContentPart[] {
 // Google's documented placeholder so a conversation can fall back to Gemini mid-task.
 const GEMINI_PLACEHOLDER_SIGNATURE = "skip_thought_signature_validator";
 
-export function toWireMessages(messages: SendMessage[], opts: { gemini?: boolean } = {}): ChatBodyMessage[] {
+export function toWireMessages(messages: SendMessage[], opts: { gemini?: boolean; groq?: boolean } = {}): ChatBodyMessage[] {
   return messages.map((m) => ({
     role: m.role,
     content: wireContent(m),
+    // gpt-oss's reasoning needs to go back to Groq for it to keep reasoning well; other providers never see it
+    ...(opts.groq && m.role === "assistant" && m.reasoning ? { reasoning: m.reasoning } : {}),
     ...("tool_calls" in m && m.tool_calls
       ? {
           tool_calls: m.tool_calls.map((tc) => ({
@@ -107,7 +110,9 @@ export async function sendWithFallback(opts: {
     const sentAt = Date.now();
     let firstTokenAt: number | null = null;
     let content = "";
+    let reasoning = "";
     let toolCallState = EMPTY_STATE;
+    let lastFinishReason: string | null = null;
     const res = await llmChat(requestId, provider.id, body, keyIndex, (event) => {
       if (event.event !== "chunk") return;
       if (firstTokenAt === null) firstTokenAt = performance.now();
@@ -118,14 +123,17 @@ export async function sendWithFallback(opts: {
         if (provider.native_tools) onText(text);
       }
       toolCallState = accumulate(toolCallState, event.data.data);
+      reasoning += reasoningDelta(event.data.data);
+      const reason = finishReason(event.data.data);
+      if (reason) lastFinishReason = reason;
     });
 
     const nowAfter = Date.now();
     const outcome = classify(res.status);
     const ms = nowAfter - sentAt;
-    const logAttempt = async (ok: boolean) => {
+    const logAttempt = async (ok: boolean, reason?: string) => {
       try {
-        await routerLog({ ts: nowAfter, provider: provider.id, status: res.status, ok, ms });
+        await routerLog({ ts: nowAfter, provider: provider.id, status: res.status, ok, ms, ...(reason ? { reason } : {}) });
       } catch (e) {
         console.warn("router_log failed", e);
       }
@@ -140,10 +148,11 @@ export async function sendWithFallback(opts: {
 
     if (outcome === "ok") {
       await saveUsage(recordResult(usage, provider.id, res.status, res.retry_after_s, nowAfter));
-      await logAttempt(true);
       let toolCalls: ToolCall[];
+      let visible: string;
       if (provider.native_tools) {
         toolCalls = finish(toolCallState);
+        visible = content;
       } else {
         const parsed = parseToolBlock(content);
         onText(parsed.before);
@@ -152,7 +161,30 @@ export async function sendWithFallback(opts: {
           : parsed.error
             ? [{ id: `text-${crypto.randomUUID().slice(0, 8)}`, name: "__parse_error__", args: parsed.error }]
             : [];
+        visible = parsed.before;
       }
+
+      // "Done" with nothing to show and nothing to do (seen from Groq's gpt-oss): fall back instead of ending the turn silently
+      if (!visible.trim() && toolCalls.length === 0 && !opts.isCancelled()) {
+        const pair = slotKey(provider.id, keyIndex, model);
+        tried.add(pair);
+        await saveUsage(recordFallback(usage, provider.id, nowAfter));
+        const reason = `empty reply${lastFinishReason ? ` (finish_reason ${lastFinishReason})` : ""}`;
+        await logAttempt(false, reason);
+        const next = pick(providers, usage, Date.now(), { invalid, tried, pinned, needsVision: opts.needsVision, privacyGuard: opts.privacyGuard });
+        const sameProvider = next.provider?.id === provider.id;
+        const to = !next.provider
+          ? "no other provider"
+          : !sameProvider
+            ? next.provider.name
+            : next.model !== model
+              ? next.model
+              : `${next.provider.name} key ${next.keyIndex + 1}`;
+        onSwitch({ from: provider.name, reason, to, sameProvider });
+        continue;
+      }
+
+      await logAttempt(true);
       return {
         ok: true,
         provider: provider.id,
@@ -160,6 +192,7 @@ export async function sendWithFallback(opts: {
         ttftMs: firstTokenAt !== null ? firstTokenAt - start : null,
         toolCalls,
         redacted: res.redacted,
+        reasoning: reasoning || undefined,
       };
     }
     if (outcome === "cancelled") return { ok: false, cancelled: true };
@@ -184,7 +217,7 @@ export async function sendWithFallback(opts: {
     await saveUsage(recordFallback(usage, provider.id, nowAfter));
 
     const reason = humanizeProviderError(res.status, res.error);
-    await logAttempt(false);
+    await logAttempt(false, reason);
     const next = pick(providers, usage, Date.now(), { invalid, tried, pinned, needsVision: opts.needsVision, privacyGuard: opts.privacyGuard });
     const sameProvider = next.provider?.id === provider.id;
     const to = !next.provider

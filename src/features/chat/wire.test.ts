@@ -13,3 +13,16 @@ describe("toWireMessages for Gemini", () => {
     expect(toWireMessages(history)[0].tool_calls![0].extra_content).toBeUndefined();
   });
 });
+
+describe("toWireMessages reasoning (Groq)", () => {
+  const withReasoning = [{ role: "assistant" as const, content: "done", reasoning: "thinking it through" }];
+
+  it("includes reasoning for Groq", () => {
+    expect(toWireMessages(withReasoning, { groq: true })[0].reasoning).toBe("thinking it through");
+  });
+
+  it("omits reasoning for other providers", () => {
+    expect(toWireMessages(withReasoning)[0].reasoning).toBeUndefined();
+    expect(toWireMessages(withReasoning, { gemini: true })[0].reasoning).toBeUndefined();
+  });
+});

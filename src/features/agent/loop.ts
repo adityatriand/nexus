@@ -12,7 +12,7 @@ import type { ChatBody, ChatMessage, ContextFolder, ProjectInfo, ProviderView, S
 import { checkpointList, cmdRun, fsApply, fsEditPreview, fsWritePreview, permsSet, skillsRead } from "@/lib/tauri";
 
 export const STEP_LIMIT = 25;
-const MAX_TOKENS = 2048;
+const MAX_TOKENS = 4096;
 
 export type TurnFile = { path: string; added: number; removed: number; checkpoint_id?: number };
 export type TurnCommand = { command: string; status: string };
@@ -88,17 +88,36 @@ function buildSystemPrompt(project: ProjectInfo, skills: SkillMeta[], planMode: 
   return parts.join("\n\n");
 }
 
-// Keeps an assistant tool_calls message paired with its tool results; drops failed/cancelled turns.
+// Keeps an assistant tool_calls message paired with its tool results; drops failed/cancelled turns and any
+// tool message that answers no known call (an orphan, e.g. the UI-only check card, makes Gemini answer 400).
 export function toSendMessages(history: ChatMessage[]): SendMessage[] {
   // a tool call left unanswered (Stop mid-turn) makes providers answer 400 forever, so drop it; this also repairs saved sessions
   const answered = new Set(history.filter((m) => m.role === "tool").map((m) => m.tool_call_id));
+  const called = new Set(history.flatMap((m) => m.tool_calls?.map((tc) => tc.id) ?? []));
   return history
     .map((m) => {
       const calls = m.tool_calls?.filter((tc) => answered.has(tc.id));
       return { ...m, tool_calls: calls && calls.length > 0 ? calls : undefined };
     })
     .filter((m) => !m.done && !m.error && (m.content.trim() || (m.tool_calls?.length ?? 0) > 0 || m.role === "tool"))
-    .map((m) => ({ role: m.role, content: m.content, images: m.images, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id }));
+    .filter((m) => m.role !== "tool" || (m.tool_call_id !== undefined && called.has(m.tool_call_id)))
+    .map((m) => ({ role: m.role, content: m.content, images: m.images, tool_calls: m.tool_calls, tool_call_id: m.tool_call_id, reasoning: m.reasoning }));
+}
+
+// Dedupe key for a tool call: name + args with sorted keys, so argument key order never hides a repeat.
+export function callKey(tc: ToolCall): string {
+  try {
+    const parsed = JSON.parse(tc.args) as Record<string, unknown>;
+    const sorted = Object.keys(parsed)
+      .sort()
+      .reduce<Record<string, unknown>>((acc, k) => {
+        acc[k] = parsed[k];
+        return acc;
+      }, {});
+    return `${tc.name}:${JSON.stringify(sorted)}`;
+  } catch {
+    return `${tc.name}:${tc.args}`;
+  }
 }
 
 function buildDiff(before: string, after: string): { text: string; added: number; removed: number } {
@@ -156,7 +175,14 @@ export type RunAgentOpts = {
 // text-mode providers signal an unparseable <tool> block this way; there is no real tool to run
 const PARSE_ERROR_TOOL = "__parse_error__";
 
-type TurnTracker = { applied: boolean; files: TurnFile[]; commands: TurnCommand[] };
+type TurnTracker = {
+  applied: boolean;
+  files: TurnFile[];
+  commands: TurnCommand[];
+  // identical tool calls run this turn (A-3): key -> how many times, and the last result, to short-circuit repeats
+  seen: Map<string, { count: number; result: string }>;
+  repeats: number;
+};
 
 async function runTool(tc: ToolCall, opts: RunAgentOpts, turn: TurnTracker): Promise<string> {
   const msgId = crypto.randomUUID();
@@ -359,6 +385,10 @@ function isGemini(p: ProviderView): boolean {
   return p.base_url.includes("generativelanguage.googleapis.com");
 }
 
+function isGroq(p: ProviderView): boolean {
+  return p.id === "groq";
+}
+
 export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
   const planMode = opts.planMode ?? false;
@@ -385,7 +415,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const providerFailCount = new Map<string, number>();
   const shownSwitchNotes = new Set<string>();
   const needsVision = apiMessages.some((m) => (m.images?.length ?? 0) > 0);
-  const turn: TurnTracker = { applied: false, files: [], commands: [] };
+  const turn: TurnTracker = { applied: false, files: [], commands: [], seen: new Map(), repeats: 0 };
 
   const buildBody = (provider: ProviderView): ChatBody => {
     const budget = Math.floor(provider.context_tokens * 0.7) - MAX_TOKENS;
@@ -393,7 +423,7 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
     if (provider.native_tools) {
       const full: SendMessage[] = [{ role: "system", content: activeSystem }, ...apiMessages];
       return {
-        messages: toWireMessages(compact(full, budget, tools), { gemini: isGemini(provider) }),
+        messages: toWireMessages(compact(full, budget, tools), { gemini: isGemini(provider), groq: isGroq(provider) }),
         max_tokens: MAX_TOKENS,
         ...(model ? { model } : {}),
         ...(tools && tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
@@ -490,10 +520,23 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
       return { status: "done", editsApplied: turn.applied, files: turn.files, commands: turn.commands };
     }
 
-    apiMessages.push({ role: "assistant", content, tool_calls: result.toolCalls });
+    apiMessages.push({ role: "assistant", content, tool_calls: result.toolCalls, reasoning: result.reasoning });
     for (const tc of result.toolCalls) {
       if (opts.isCancelled()) return { status: "cancelled", editsApplied: turn.applied, files: turn.files, commands: turn.commands };
-      const resultText = await runTool(tc, opts, turn);
+
+      const key = callKey(tc);
+      const prior = turn.seen.get(key);
+      let resultText: string;
+      if (prior && prior.count >= 2) {
+        resultText = `Repeated call: you already ran ${tc.name} with these exact arguments ${prior.count} times this turn and nothing changed since. Do not call it again; use this result or finish with a summary.\n${prior.result}`;
+        turn.repeats++;
+        appendToolMessage(dispatch, crypto.randomUUID(), tc.id, resultText);
+      } else {
+        resultText = await runTool(tc, opts, turn);
+        // an applied edit changes the project, so earlier repeat counts no longer describe "nothing changed since"
+        if (resultText.startsWith("applied:")) turn.seen.clear();
+        else turn.seen.set(key, { count: (prior?.count ?? 0) + 1, result: resultText });
+      }
       apiMessages.push({ role: "tool", content: resultText, tool_call_id: tc.id });
 
       const brokenJson = tc.name === PARSE_ERROR_TOOL || resultText.startsWith("invalid JSON arguments:");
@@ -508,6 +551,15 @@ export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
           opts.onSwitch(sw);
         }
       }
+    }
+
+    if (turn.repeats >= 3) {
+      dispatch({
+        type: "append",
+        message: { id: crypto.randomUUID(), role: "assistant", content: "", error: "Stopped: the model kept repeating the same tool call.", created_at: Date.now() },
+      });
+      await opts.onPersist();
+      return { status: "step_limit", editsApplied: turn.applied, files: turn.files, commands: turn.commands };
     }
     await opts.onPersist();
   }
