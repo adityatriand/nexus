@@ -1,6 +1,6 @@
 [package]
 name = "nexus"
-version = "1.0.5"
+version = "1.0.6"
 description = "Nexus — coding agent on free LLM APIs"
 authors = ["Aditya Tri Ananda"]
 edition = "2024"
