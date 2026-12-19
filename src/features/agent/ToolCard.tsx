@@ -52,6 +52,8 @@ function toolResult(tool: ToolCardData, content: string): { text: string; tone: 
   if (outcome) return { text: outcome, tone: outcome === "exit 0" ? "success" : "danger" };
   if (tool.status === "failed") return { text: `failed: ${(content || tool.summary).slice(0, 80)}`, tone: "danger" };
   if (tool.status === "applied") return { text: editStats(tool.summary) ?? "applied", tone: "success" };
+  // The verb already says Read / Searched / Listed, so the repeated permission note is noise.
+  if (tool.summary === "auto-allowed (read)") return { text: "", tone: "muted" };
   return { text: tool.summary, tone: "muted" };
 }
 
@@ -83,8 +85,8 @@ export function ToolCard({ message, onDecision, onUndo }: Props) {
   const expandable = Boolean(tool.diff || tool.output);
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-sm">
-      <div className="flex items-center gap-2.5">
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm">
+      <div className="flex min-w-0 items-center gap-2">
         <ToolIcon name={tool.name} />
         <span className="shrink-0 text-xs text-muted-foreground">{verb}</span>
         {subject && (
@@ -92,9 +94,11 @@ export function ToolCard({ message, onDecision, onUndo }: Props) {
             {subject}
           </span>
         )}
-        <span className={`shrink-0 font-mono text-xs ${TONE_CLASS[result.tone]} ${subject ? "" : "flex-1"}`}>
-          {tool.reverted ? "reverted" : result.text}
-        </span>
+        {(tool.reverted || result.text) && (
+          <span className={`max-w-[40%] shrink-0 truncate font-mono text-xs ${TONE_CLASS[result.tone]} ${subject ? "" : "flex-1"}`} title={tool.reverted ? "reverted" : result.text}>
+            {tool.reverted ? "reverted" : result.text}
+          </span>
+        )}
         {canUndo && (
           <Button type="button" variant="ghost" size="icon-sm" aria-label={`Undo edit to ${subject}`} disabled={undoing} onClick={handleUndo}>
             <Undo2 className="size-3.5" />

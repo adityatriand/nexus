@@ -75,7 +75,7 @@ function AssistantBubble({
 }) {
   return (
     <div className="flex max-w-[75ch] flex-col gap-1">
-      {message.provider && (
+      {message.provider && (message.content.trim() || message.error || streaming) && (
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <span className="font-semibold text-foreground">Nexus</span>
           <span>·</span>
@@ -88,12 +88,16 @@ function AssistantBubble({
       {message.switches?.map((sw, i) => (
         <span key={i} className="text-xs text-warning">{`${sw.from}: ${sw.reason}${sw.to ? ` → ${sw.to}` : ""}`}</span>
       ))}
-      <div className="markdown text-sm leading-relaxed">
-        <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-          {message.content}
-        </Markdown>
-        {streaming && <span className="animate-pulse">▍</span>}
-      </div>
+      {(message.content.trim() || streaming) && (
+        <div className="markdown text-sm leading-relaxed">
+          {message.content.trim() && (
+            <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+              {message.content}
+            </Markdown>
+          )}
+          {streaming && <span className="animate-pulse">▍</span>}
+        </div>
+      )}
       {message.error && <span className="text-sm text-destructive">{message.error}</span>}
       {!!message.redacted && (
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -128,9 +132,23 @@ type Props = {
 
 type Item = { kind: "single"; message: ChatMessage } | { kind: "group"; id: string; messages: ChatMessage[] };
 
+// Empty or whitespace-only assistant rows draw a provider label and nothing else. They also sit
+// between tool results and would split one turn into a stack of separate cards.
+export function isHiddenToolTurn(message: ChatMessage, streamingId: string | null): boolean {
+  return (
+    message.role === "assistant" &&
+    !message.content.trim() &&
+    !message.error &&
+    !message.done &&
+    !message.plan &&
+    !message.switches?.length &&
+    message.id !== streamingId
+  );
+}
+
 // Consecutive finished (not pending) tool messages collapse into one group; a pending approval, or a
 // lone tool call, stays its own item so it still gets full attention.
-function groupMessages(messages: ChatMessage[]): Item[] {
+export function groupMessages(messages: ChatMessage[], streamingId: string | null = null): Item[] {
   const items: Item[] = [];
   let group: ChatMessage[] = [];
   const flushGroup = () => {
@@ -139,6 +157,7 @@ function groupMessages(messages: ChatMessage[]): Item[] {
     group = [];
   };
   for (const m of messages) {
+    if (isHiddenToolTurn(m, streamingId)) continue;
     if (m.role === "tool" && m.tool && m.tool.status !== "pending") {
       group.push(m);
     } else {
@@ -154,10 +173,10 @@ export function MessageList({ messages, streamingId, sending, onToolDecision, on
   const [openImage, setOpenImage] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const lastId = messages[messages.length - 1]?.id;
-  const items = groupMessages(messages);
+  const items = groupMessages(messages, streamingId);
 
   return (
-    <div className="flex flex-col gap-4 p-4">
+    <div className="flex flex-col gap-4 p-4 pb-16">
       {items.map((item, itemIndex) => {
         if (item.kind === "group") {
           const expanded = expandedGroups[item.id] ?? (sending && itemIndex === items.length - 1);
@@ -166,7 +185,7 @@ export function MessageList({ messages, streamingId, sending, onToolDecision, on
               <div className="flex max-w-[75ch] flex-1 flex-col gap-1.5">
                 <button
                   type="button"
-                  className="flex w-fit items-center gap-1.5 text-xs text-muted-foreground"
+                  className="flex w-fit items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
                   onClick={() => setExpandedGroups((prev) => ({ ...prev, [item.id]: !expanded }))}
                 >
                   {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
@@ -192,7 +211,7 @@ export function MessageList({ messages, streamingId, sending, onToolDecision, on
                   ))}
                 </ul>
               )}
-              <div className="max-w-[75ch] rounded-xl rounded-br-sm bg-[#1F2A44] px-4 py-3 text-sm text-foreground">
+              <div className="max-w-[75ch] rounded-xl rounded-br-sm bg-[#1F2A44] px-4 py-3 text-sm break-words whitespace-pre-wrap text-foreground">
                 {m.display ? (
                   <details className="markdown">
                     <summary className="cursor-pointer">
@@ -223,8 +242,7 @@ export function MessageList({ messages, streamingId, sending, onToolDecision, on
             </div>
           );
         }
-        // a tool-only turn (model called a tool without any text) has nothing to show here
-        if (!m.content && !m.error && m.id !== streamingId && (m.tool_calls?.length ?? 0) > 0) return null;
+        if (isHiddenToolTurn(m, streamingId)) return null;
         return (
           <div key={m.id} className="flex justify-start">
             <AssistantBubble

@@ -27,7 +27,13 @@ export function summarizeSteps(tools: ToolCard[]): string {
     skills > 0 && `loaded ${plural(skills, "skill")}`,
   ].filter((s): s is string => Boolean(s));
   if (segments.length === 0) return "No steps";
-  return [segments[0].charAt(0).toUpperCase() + segments[0].slice(1), ...segments.slice(1)].join(" · ");
+  const summary = [segments[0].charAt(0).toUpperCase() + segments[0].slice(1), ...segments.slice(1)].join(" · ");
+  const failed = tools.filter((t) => {
+    if (t.status === "failed" || t.status === "denied") return true;
+    const outcome = commandOutcome(t.summary);
+    return outcome !== null && outcome !== "exit 0";
+  }).length;
+  return failed > 0 ? `${summary} · ${failed} failed` : summary;
 }
 
 // edit_file/write_file summary is "<path> +<added> −<removed>"; pull just the stats back off it.

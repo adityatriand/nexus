@@ -23,6 +23,11 @@ describe("summarizeSteps", () => {
   it("returns a fallback when there are no recognized tools", () => {
     expect(summarizeSteps([])).toBe("No steps");
   });
+
+  it("keeps a failed command visible in the collapsed summary", () => {
+    const failed = { ...tool("run_command"), status: "ran" as const, summary: "npm run build — exit 127" };
+    expect(summarizeSteps([tool("read_file"), failed])).toBe("Read 1 file · ran 1 command · 1 failed");
+  });
 });
 
 describe("editStats", () => {

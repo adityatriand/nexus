@@ -134,6 +134,7 @@
 
 /* Rendered chat markdown (MessageList): readable spacing for prose, lists, tables and rules. */
 @layer components {
+  .markdown { overflow-wrap: anywhere; }
   .markdown > :first-child { margin-top: 0; }
   .markdown > :last-child { margin-bottom: 0; }
   .markdown p { margin: 0.6em 0; }
