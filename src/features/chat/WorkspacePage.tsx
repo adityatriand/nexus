@@ -230,6 +230,20 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     [dispatch, state.current?.id],
   );
 
+  const handleRename = useCallback(
+    async (id: string, title: string) => {
+      const session = currentRef.current?.id === id ? currentRef.current : await sessionLoad(id);
+      const next = { ...session, title };
+      if (currentRef.current?.id === id) {
+        currentRef.current = next;
+        dispatch({ type: "title", title });
+      }
+      await sessionSave(next);
+      dispatch({ type: "sessions", sessions: await sessionsList() });
+    },
+    [dispatch],
+  );
+
   const handlePinChange = useCallback(
     async (providerId: string | null) => {
       if (!state.current) return;
@@ -592,6 +606,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
           onNew={handleNew}
           onOpen={handleOpen}
           onDelete={handleDelete}
+          onRename={handleRename}
           onOpenProject={handleOpenProject}
           onOpenSettings={onOpenSettings}
           onImportChat={() => setImportOpen(true)}
@@ -619,6 +634,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
               setSidebarOpen(false);
             }}
             onDelete={handleDelete}
+            onRename={handleRename}
             onOpenProject={handleOpenProject}
             onOpenSettings={onOpenSettings}
             onImportChat={() => {

@@ -22,6 +22,7 @@ type Props = {
   onNew: () => void;
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
+  onRename: (id: string, title: string) => void;
   onOpenProject: () => void;
   onOpenSettings: (section?: string) => void;
   onImportChat: () => void;
@@ -39,12 +40,15 @@ export function Sidebar({
   onNew,
   onOpen,
   onDelete,
+  onRename,
   onOpenProject,
   onOpenSettings,
   onImportChat,
   onContextChange,
 }: Props) {
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
+  const [pendingRename, setPendingRename] = useState<{ id: string; title: string } | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SessionHit[]>([]);
   const now = Date.now();
@@ -105,6 +109,16 @@ export function Sidebar({
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-48 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setPendingRename({ id, title });
+              setRenameTitle(title);
+            }}
+            className="flex h-9 w-full items-center rounded-md px-2 text-left text-sm hover:bg-accent/50"
+          >
+            Rename
+          </button>
           <button
             type="button"
             onClick={() => handleExport(id, title)}
@@ -218,6 +232,46 @@ export function Sidebar({
           <SettingsIcon className="size-4" /> Settings
         </button>
       </div>
+
+      <Dialog
+        open={pendingRename !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRename(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Rename session</DialogTitle>
+          </DialogHeader>
+          <Input
+            aria-label="Session name"
+            value={renameTitle}
+            autoFocus
+            onChange={(e) => setRenameTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || !pendingRename || !renameTitle.trim()) return;
+              onRename(pendingRename.id, renameTitle.trim());
+              setPendingRename(null);
+            }}
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPendingRename(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={!renameTitle.trim()}
+              onClick={() => {
+                if (!pendingRename || !renameTitle.trim()) return;
+                onRename(pendingRename.id, renameTitle.trim());
+                setPendingRename(null);
+              }}
+            >
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <DialogContent>
