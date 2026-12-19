@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ChevronDown, ChevronRight, Lock } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -60,7 +60,7 @@ function UserContent({ display }: { display: string }) {
   );
 }
 
-function AssistantBubble({
+const AssistantBubble = memo(function AssistantBubble({
   message,
   streaming,
   showPlanActions,
@@ -117,7 +117,7 @@ function AssistantBubble({
       )}
     </div>
   );
-}
+});
 
 type Props = {
   messages: ChatMessage[];
@@ -169,7 +169,7 @@ export function groupMessages(messages: ChatMessage[], streamingId: string | nul
   return items;
 }
 
-export function MessageList({ messages, streamingId, sending, onToolDecision, onUndo, onApprovePlan, onEditPlan, onOpenChanges }: Props) {
+export const MessageList = memo(function MessageList({ messages, streamingId, sending, onToolDecision, onUndo, onApprovePlan, onEditPlan, onOpenChanges }: Props) {
   const [openImage, setOpenImage] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const lastId = messages[messages.length - 1]?.id;
@@ -264,4 +264,4 @@ export function MessageList({ messages, streamingId, sending, onToolDecision, on
       </Dialog>
     </div>
   );
-}
+});

@@ -12,7 +12,7 @@ import { findPath } from "@/features/chat/findPath";
 import { MessageList } from "@/features/chat/MessageList";
 import { RouterPanel } from "@/features/chat/RouterPanel";
 import { Sidebar } from "@/features/chat/Sidebar";
-import { useChatStore } from "@/features/chat/store";
+import { useBatchedDispatch, useChatStore } from "@/features/chat/store";
 import { ImportChatDialog } from "@/features/import/ImportChatDialog";
 import { notifyIfUnfocused } from "@/features/notify/notify";
 import { pick, type Usage } from "@/features/router/router";
@@ -80,7 +80,8 @@ type Props = {
 };
 
 export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function WorkspacePage({ onOpenSettings, onProjectChange, active }, ref) {
-  const { state, dispatch } = useChatStore();
+  const { state, dispatch: rawDispatch } = useChatStore();
+  const { dispatch, flush } = useBatchedDispatch(rawDispatch);
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [usage, setUsage] = useState<Usage>({});
   const [privacy, setPrivacy] = useState<PrivacySettings>({ guard: true, project: null, effective: true });
@@ -124,9 +125,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   const [dismissedDocs, setDismissedDocs] = useState<Set<string>>(loadDismissedDocs);
 
   const currentRef = useRef<Session | null>(state.current);
-  useEffect(() => {
-    currentRef.current = state.current;
-  }, [state.current]);
+  currentRef.current = state.current;
   // true once this page has been shown at least once, so re-activating it (e.g. back from Settings) doesn't redo first-load work
   const everActivatedRef = useRef(false);
 
@@ -139,9 +138,12 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   }, [project, onProjectChange]);
 
   const persistSession = useCallback(async () => {
+    // Stream batches land on the next frame; flush them and let the commit land before the save.
+    flush();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     // bump updated_at on every save so the sidebar's most-recently-active chat sorts first
     if (currentRef.current) await sessionSave({ ...currentRef.current, updated_at: Date.now() });
-  }, []);
+  }, [flush]);
 
   const refreshChanges = useCallback(async (sessionId?: string) => {
     const id = sessionId ?? currentRef.current?.id;
@@ -203,6 +205,8 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     },
     [dispatch, loadSkills, refreshChanges, scrollToBottom],
   );
+  const handleOpenRef = useRef(handleOpen);
+  handleOpenRef.current = handleOpen;
 
   // Runs when the page becomes visible: always on first activation; on later ones (e.g. back from Settings) it
   // only reloads providers/perms/skills/sessions, since a usage reload mid-turn would overwrite in-memory counts.
@@ -217,9 +221,9 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     sessionsList().then((sessions) => {
       dispatch({ type: "sessions", sessions });
       // reopen the last chat on launch, the same way clicking it in the Sidebar would
-      if (firstActivation && !currentRef.current && sessions.length > 0) handleOpen(sessions[0].id);
+      if (firstActivation && !currentRef.current && sessions.length > 0) handleOpenRef.current(sessions[0].id);
     });
-  }, [active, dispatch, loadSkills, handleOpen]);
+  }, [active, dispatch, loadSkills]);
 
   const handleDelete = useCallback(
     async (id: string) => {
@@ -589,6 +593,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     composerRef.current?.setText("Change the plan: ");
     composerRef.current?.focus();
   }, []);
+  const handleOpenChanges = useCallback(() => setChangesOpen(true), []);
 
   const noneAvailable =
     state.current &&
@@ -716,7 +721,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
                     onUndo={handleUndo}
                     onApprovePlan={handleApprovePlan}
                     onEditPlan={handleEditPlan}
-                    onOpenChanges={() => setChangesOpen(true)}
+                    onOpenChanges={handleOpenChanges}
                   />
                 </div>
               </div>

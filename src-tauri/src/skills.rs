@@ -1,9 +1,12 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_READ_CHARS: usize = 20_000;
+// Scan only needs the name and description. Reading a short prefix keeps large docs cheap.
+const SCAN_PREFIX_BYTES: usize = 4_096;
 
 #[derive(Serialize, Clone)]
 pub struct SkillMeta {
@@ -147,6 +150,14 @@ fn safe_canonicalize(root: &Path, path: &Path) -> Option<PathBuf> {
     }
 }
 
+fn read_prefix(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; SCAN_PREFIX_BYTES];
+    let n = file.read(&mut buf).ok()?;
+    buf.truncate(n);
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
 fn first_body_line(body: &str) -> String {
     for line in body.lines() {
         let trimmed = line.trim();
@@ -243,7 +254,7 @@ fn scan_skills(dir: &Path, source: &str) -> Vec<(String, Found)> {
             continue;
         }
         let skill_md = real.join("SKILL.md");
-        let Ok(text) = fs::read_to_string(&skill_md) else {
+        let Some(text) = read_prefix(&skill_md) else {
             continue;
         };
         let (front, body) = parse_front_matter(&text);
@@ -278,7 +289,7 @@ fn scan_skills(dir: &Path, source: &str) -> Vec<(String, Found)> {
 }
 
 fn command_meta(path: &Path, name: &str, source: &str) -> Option<Found> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_prefix(path)?;
     let (front, body) = parse_front_matter(&text);
     let description = front
         .get("description")
@@ -628,6 +639,19 @@ mod tests {
         );
         let list = scan(&home, None, &[], true);
         assert_eq!(list.skills[0].description, "First real line");
+    }
+
+    #[test]
+    fn scan_reads_only_a_prefix_of_a_large_command() {
+        let home = temp_dir();
+        let body = "x".repeat(80_000);
+        write(
+            &home.join(".nexus/commands/huge.md"),
+            &format!("---\ndescription: short hint\n---\n{body}"),
+        );
+        let list = scan(&home, None, &[], true);
+        let huge = list.commands.iter().find(|c| c.name == "huge").expect("huge");
+        assert_eq!(huge.description, "short hint");
     }
 
     #[test]

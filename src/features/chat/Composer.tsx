@@ -1,4 +1,4 @@
-import { forwardRef, useId, useImperativeHandle, useState } from "react";
+import { forwardRef, useId, useImperativeHandle, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -149,7 +149,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
 
   const firstAvailable = pick(providers, usage, Date.now(), { invalid, tried: new Set(), pinned: null });
   const contextTokens = firstAvailable.provider?.context_tokens ?? providers[0]?.context_tokens ?? 32000;
-  const usedTokens = estimateTokens([...messages.map((m) => ({ content: m.content })), { content: text }]);
+  const usedTokens = useMemo(
+    () => estimateTokens([...messages.map((m) => ({ content: m.content })), { content: text }]),
+    [messages, text],
+  );
 
   const pickItem = (item: SkillMeta) => {
     const firstSpace = text.indexOf(" ");

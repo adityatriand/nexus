@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const MAX_CHECKPOINTS_PER_SESSION: usize = 40;
 
 /// Resolves + creates the app data dir, with `sessions/` inside it.
 pub fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -269,7 +270,21 @@ pub fn checkpoint_save(
         reverted: false,
     };
     let json = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
-    config::write_private(&checkpoint_path(&dir, next_id), json.as_bytes())
+    config::write_private(&checkpoint_path(&dir, next_id), json.as_bytes())?;
+    prune_checkpoints(&dir);
+    Ok(())
+}
+
+fn prune_checkpoints(dir: &Path) {
+    let mut records = list_checkpoint_records(dir);
+    if records.len() <= MAX_CHECKPOINTS_PER_SESSION {
+        return;
+    }
+    records.sort_by_key(|r| r.id);
+    let drop = records.len() - MAX_CHECKPOINTS_PER_SESSION;
+    for record in records.into_iter().take(drop) {
+        let _ = fs::remove_file(checkpoint_path(dir, record.id));
+    }
 }
 
 pub fn checkpoint_list(data_dir: &Path, session_id: &str) -> Result<Vec<Checkpoint>, String> {
@@ -701,6 +716,19 @@ mod tests {
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 2]);
         assert_eq!(list[0].path, "a.txt");
         assert!(!list[0].reverted);
+        fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_save_keeps_only_the_newest_records() {
+        let (_project, data) = temp_project_and_data("save-cap");
+        for i in 0..45 {
+            checkpoint_save(&data, "sess1", "a.txt", &format!("v{i}"), true, "hash").unwrap();
+        }
+        let list = checkpoint_list(&data, "sess1").unwrap();
+        assert_eq!(list.len(), 40);
+        assert_eq!(list[0].id, 6);
+        assert_eq!(list[39].id, 45);
         fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 

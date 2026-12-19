@@ -333,27 +333,30 @@ fn skills_ctx(
 }
 
 #[tauri::command]
-fn skills_scan(
+async fn skills_scan(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<skills::SkillList, String> {
     let (home, project, extras, builtin) = skills_ctx(&app, &state)?;
-    Ok(skills::scan(
-        &home,
-        project.as_deref(),
-        &extras,
-        builtin,
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        skills::scan(&home, project.as_deref(), &extras, builtin)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn skills_read(
+async fn skills_read(
     id: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
     let (home, project, extras, builtin) = skills_ctx(&app, &state)?;
-    skills::read(&home, project.as_deref(), &extras, builtin, &id)
+    tauri::async_runtime::spawn_blocking(move || {
+        skills::read(&home, project.as_deref(), &extras, builtin, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
