@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, GripVertical } from "lucide-react";
+import { ChevronDown, GripVertical, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
@@ -28,6 +28,15 @@ function statusLabel(result: TestResult): { text: string; className: string } {
   if (result.status === 401 || result.status === 403) return { text: "invalid key", className: "text-destructive" };
   if (result.status === 429) return { text: "rate-limited", className: "text-warning" };
   return { text: `HTTP ${result.status}`, className: "text-destructive" };
+}
+
+function KeyStatus({ result }: { result: TestResult | string }) {
+  const { text, className } = typeof result === "string" ? { text: "error", className: "text-destructive" } : statusLabel(result);
+  return (
+    <span className={`shrink-0 font-sans text-xs ${className}`} title={typeof result === "string" ? result : result.message}>
+      {text}
+    </span>
+  );
 }
 
 type RateLimitFieldProps = { id: string; label: string; value: number | null; onSave: (n: number | null) => void };
@@ -84,8 +93,6 @@ function RateLimitField({ id, label, value, onSave }: RateLimitFieldProps) {
 export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, onDragOver, onDrop, onPatch, onRemove }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [keyInput, setKeyInput] = useState("");
-  const [accountInput, setAccountInput] = useState(provider.account_id ?? "");
   const [extraKey, setExtraKey] = useState("");
   const [extraAccount, setExtraAccount] = useState("");
   const [extraError, setExtraError] = useState("");
@@ -93,20 +100,10 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
   const [models, setModels] = useState<string[]>([]);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
-  const [testResult, setTestResult] = useState<TestResult | null>(null);
-  const [testError, setTestError] = useState("");
-
-  const saveAccount = async () => {
-    const next = accountInput.trim();
-    if (next === (provider.account_id ?? "")) return;
-    await onPatch({ account_id: next });
-  };
-
-  const saveKey = async () => {
-    if (!keyInput.trim()) return;
-    await onPatch({ api_key: keyInput });
-    setKeyInput("");
-  };
+  // one result per key, same order as key_hints; a string is a call that failed before reaching the provider
+  const [testResults, setTestResults] = useState<(TestResult | string)[]>([]);
+  const keysSignature = provider.key_hints.join("|");
+  useEffect(() => setTestResults([]), [keysSignature]);
 
   const addExtraKey = async () => {
     const trimmed = extraKey.trim();
@@ -130,7 +127,6 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
   };
 
   const clearKey = async () => {
-    setKeyInput("");
     setExtraKey("");
     setExtraAccount("");
     setExtraError("");
@@ -150,17 +146,11 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
 
   const runTest = async () => {
     setTestBusy(true);
-    setTestError("");
-    try {
-      setTestResult(await llmTest(provider.id));
-    } catch (e) {
-      setTestError(String(e));
-    } finally {
-      setTestBusy(false);
-    }
+    setTestResults([]);
+    const results = await Promise.all(provider.key_hints.map((_, i) => llmTest(provider.id, i).catch((e: unknown) => String(e))));
+    setTestResults(results);
+    setTestBusy(false);
   };
-
-  const status = testResult ? statusLabel(testResult) : null;
 
   return (
     <article
@@ -217,50 +207,33 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
             API keys
           </Label>
           {provider.key_guide && <p className="text-xs text-muted-foreground">{provider.key_guide}</p>}
-          <div className="flex gap-2">
-            <Input
-              id={`${provider.id}-key`}
-              type="password"
-              className="h-9 min-w-0 flex-1 font-mono text-sm"
-              placeholder={provider.key_hint ?? "Paste API key"}
-              value={keyInput}
-              onChange={(e) => setKeyInput(e.target.value)}
-              onBlur={saveKey}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") saveKey();
-              }}
-            />
-            {provider.needs_account_id && (
-              <Input
-                id={`${provider.id}-account`}
-                className="h-9 min-w-0 flex-1 font-mono text-sm"
-                placeholder="Account ID"
-                value={accountInput}
-                onChange={(e) => setAccountInput(e.target.value)}
-                onBlur={() => void saveAccount()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void saveAccount();
-                }}
-              />
-            )}
-          </div>
-          {provider.key_hints.slice(1).map((hint, index) => (
-            <div key={`${hint}-${index}`} className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-                {hint}
-                {provider.needs_account_id && provider.key_accounts[index + 1] ? ` · ${provider.key_accounts[index + 1]}` : ""}
-              </span>
-              <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => void onPatch({ remove_key: index + 1 })}>
-                Remove
+          {provider.key_hints.map((hint, index) => (
+            // a saved key looks like a field but is read-only: keys never come back to the webview
+            <div key={`${hint}-${index}`} className="flex h-9 items-center gap-2 rounded-md border border-input pr-1 pl-3 font-mono text-sm dark:bg-input/30">
+              <span className="w-3 shrink-0 text-xs text-muted-foreground">{index + 1}</span>
+              <span className="min-w-0 flex-1 truncate">{hint}</span>
+              {testResults[index] !== undefined && <KeyStatus result={testResults[index]} />}
+              {provider.needs_account_id && provider.key_accounts[index] && (
+                <span className="min-w-0 max-w-[45%] truncate text-xs text-muted-foreground">{provider.key_accounts[index]}</span>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Remove ${provider.name} key ${index + 1}`}
+                title="Remove key"
+                onClick={() => void onPatch({ remove_key: index })}
+              >
+                <X />
               </Button>
             </div>
           ))}
           <div className="flex gap-2">
             <Input
-              id={`${provider.id}-extra-key`}
+              id={`${provider.id}-key`}
               type="password"
-              className="h-9 font-mono text-sm"
-              placeholder="Add another API key"
+              className="h-9 min-w-0 flex-1 font-mono text-sm"
+              placeholder={provider.has_key ? "Add another API key" : "Paste API key"}
               value={extraKey}
               onChange={(e) => setExtraKey(e.target.value)}
               onKeyDown={(e) => {
@@ -269,8 +242,8 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
             />
             {provider.needs_account_id && (
               <Input
-                id={`${provider.id}-extra-account`}
-                className="h-9 font-mono text-sm"
+                id={`${provider.id}-account`}
+                className="h-9 min-w-0 flex-1 font-mono text-sm"
                 placeholder="Account ID"
                 value={extraAccount}
                 onChange={(e) => setExtraAccount(e.target.value)}
@@ -279,50 +252,50 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
                 }}
               />
             )}
-            <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" onClick={() => void addExtraKey()}>
+            <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" disabled={!extraKey.trim()} onClick={() => void addExtraKey()}>
               Add
             </Button>
           </div>
           {extraError && <p className="text-xs text-destructive">{extraError}</p>}
         </div>
 
-        <div className="flex w-60 shrink-0 flex-col gap-1">
+        <div className="flex shrink-0 flex-col gap-1">
           <Label htmlFor={`${provider.id}-model`} className="text-xs text-muted-foreground">
             Coding model
           </Label>
-          <Combobox
-            id={`${provider.id}-model`}
-            aria-label={`${provider.name} coding model`}
-            className="h-9 w-full"
-            value={provider.model}
-            onChange={(next) => void onPatch({ model: next })}
-            onOpen={loadModels}
-            loading={modelsBusy}
-            allowCustom
-            options={models.map((m) => ({ value: m, label: m }))}
-            placeholder="Model id"
-            emptyText="No models found. Type to use a custom id."
-          />
+          {/* Test and the chevron sit on the dropdown's line, not centred against the label + dropdown block */}
+          <div className="flex items-center gap-3">
+            <div className="w-60">
+              <Combobox
+                id={`${provider.id}-model`}
+                aria-label={`${provider.name} coding model`}
+                className="h-9 w-full"
+                value={provider.model}
+                onChange={(next) => void onPatch({ model: next })}
+                onOpen={loadModels}
+                loading={modelsBusy}
+                allowCustom
+                options={models.map((m) => ({ value: m, label: m }))}
+                placeholder="Model id"
+                emptyText="No models found. Type to use a custom id."
+              />
+            </div>
+            <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" disabled={!provider.has_key || testBusy} onClick={runTest}>
+              {testBusy ? "Testing…" : provider.key_count > 1 ? "Test keys" : "Test"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-expanded={expanded}
+              aria-label={expanded ? "Fewer options" : "More options"}
+              className="shrink-0"
+              onClick={() => setExpanded((e) => !e)}
+            >
+              <ChevronDown className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
+            </Button>
+          </div>
         </div>
-
-        {status && <span className={`shrink-0 text-xs ${status.className}`}>{status.text}</span>}
-        {testError && <span className="shrink-0 text-xs text-destructive">{testError}</span>}
-
-        <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" disabled={!provider.has_key || testBusy} onClick={runTest}>
-          {testBusy ? "Testing…" : "Test"}
-        </Button>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-expanded={expanded}
-          aria-label={expanded ? "Fewer options" : "More options"}
-          className="shrink-0"
-          onClick={() => setExpanded((e) => !e)}
-        >
-          <ChevronDown className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
-        </Button>
       </div>
 
       {expanded && (
@@ -368,7 +341,7 @@ export function ProviderCard({ provider, isFirst, isLast, onMove, onDragStart, o
               </div>
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs text-muted-foreground">
-                  If the coding model is rate-limited, Nexus tries these free models on this provider, then your other keys, then the next provider.
+                  If the coding model is rate-limited, Nexus tries it on your other keys, then these free models on this provider, then the next provider.
                 </span>
                 <ul className="flex flex-col gap-1">
                   {provider.free_models.map((model) => (

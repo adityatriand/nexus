@@ -34,6 +34,10 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 tauri-plugin-notification = "2"
 
 
+# dev builds: optimize dependencies (rustls, regex, sqlite, ignore) so `tauri dev` isn't sluggish; our own crate stays quick to rebuild
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 # Copied from lumaread: the generated profile (lto + strip) produced broken proc-macro dylibs on this macOS ("mis-aligned LINKEDIT string pool")
 codegen-units = 1

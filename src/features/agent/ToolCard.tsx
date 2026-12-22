@@ -49,7 +49,7 @@ const TONE_CLASS: Record<Tone, string> = { muted: "text-muted-foreground", succe
 function toolResult(tool: ToolCardData, content: string): { text: string; tone: Tone } {
   if (tool.status === "denied") return { text: "denied", tone: "danger" };
   const outcome = commandOutcome(tool.summary);
-  if (outcome) return { text: outcome, tone: outcome === "exit 0" ? "success" : "danger" };
+  if (outcome) return { text: outcome, tone: outcome === "exit 0" || outcome === "running" ? "success" : "danger" };
   if (tool.status === "failed") return { text: `failed: ${(content || tool.summary).slice(0, 80)}`, tone: "danger" };
   if (tool.status === "applied") return { text: editStats(tool.summary) ?? "applied", tone: "success" };
   // The verb already says Read / Searched / Listed, so the repeated permission note is noise.

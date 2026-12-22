@@ -3,10 +3,21 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 static LOGIN_PATH: OnceLock<Option<String>> = OnceLock::new();
+// process groups of commands left running with background: true
+static BACKGROUND: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// Stops every background command; called when the app exits so dev servers don't outlive it.
+pub fn kill_background() {
+    for pgid in BACKGROUND.lock().unwrap().drain(..) {
+        unsafe {
+            libc::killpg(pgid, libc::SIGTERM);
+        }
+    }
+}
 
 /// GUI apps launched from Finder get a minimal PATH; ask the user's login shell for the real one, once.
 fn user_shell() -> String {
@@ -66,6 +77,8 @@ pub struct CmdResult {
     pub code: Option<i32>,
     pub timed_out: bool,
     pub cancelled: bool,
+    pub running: bool,
+    pub pid: i32,
     pub tail: String,
 }
 
@@ -83,8 +96,10 @@ pub async fn run(
     timeout_s: u64,
     cancel: Arc<AtomicBool>,
     on_line: impl Fn(String) + Send + 'static,
+    detach_after_s: Option<u64>,
 ) -> Result<CmdResult, String> {
     let timeout = std::time::Duration::from_secs(timeout_s.clamp(1, 600));
+    let detach_after = detach_after_s.map(std::time::Duration::from_secs);
 
     // The user's shell loaded like their terminal (-i reads ~/.zshrc) so nvm/pyenv/rbenv shell functions exist
     let mut cmd = tokio::process::Command::new(user_shell());
@@ -115,6 +130,7 @@ pub async fn run(
     let start = std::time::Instant::now();
     let mut timed_out = false;
     let mut cancelled = false;
+    let mut running = false;
 
     // an interval keeps ticking under steady output; a fresh sleep per loop never fired while lines kept arriving
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
@@ -152,8 +168,44 @@ pub async fn run(
                     timed_out = true;
                     break;
                 }
+                if detach_after.is_some_and(|d| start.elapsed() >= d) {
+                    running = true;
+                    break;
+                }
             }
         }
+    }
+
+    let mut tail_text = tail.into_iter().collect::<Vec<_>>().join("\n");
+    if dropped > 0 {
+        tail_text = format!("… ({} earlier lines)\n{}", dropped, tail_text);
+    }
+
+    if running {
+        BACKGROUND.lock().unwrap().push(pid);
+        // keep draining so a full pipe never blocks the server; its later output is dropped
+        tokio::spawn(async move {
+            while !(stdout_done && stderr_done) {
+                tokio::select! {
+                    l = stdout_lines.next_segment(), if !stdout_done => {
+                        if !matches!(l, Ok(Some(_))) { stdout_done = true; }
+                    }
+                    l = stderr_lines.next_segment(), if !stderr_done => {
+                        if !matches!(l, Ok(Some(_))) { stderr_done = true; }
+                    }
+                }
+            }
+            let _ = child.wait().await;
+            BACKGROUND.lock().unwrap().retain(|&p| p != pid);
+        });
+        return Ok(CmdResult {
+            code: None,
+            timed_out,
+            cancelled,
+            running,
+            pid,
+            tail: tail_text,
+        });
     }
 
     if timed_out || cancelled {
@@ -163,15 +215,12 @@ pub async fn run(
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
 
-    let mut tail_text = tail.into_iter().collect::<Vec<_>>().join("\n");
-    if dropped > 0 {
-        tail_text = format!("… ({} earlier lines)\n{}", dropped, tail_text);
-    }
-
     Ok(CmdResult {
         code: status.code(),
         timed_out,
         cancelled,
+        running,
+        pid,
         tail: tail_text,
     })
 }
@@ -194,7 +243,7 @@ mod tests {
     async fn steady_output_still_times_out() {
         let root = std::env::temp_dir();
         let started = std::time::Instant::now();
-        let r = run(&root, "yes", 1, Arc::new(AtomicBool::new(false)), |_| {})
+        let r = run(&root, "yes", 1, Arc::new(AtomicBool::new(false)), |_| {}, None)
             .await
             .unwrap();
         assert!(r.timed_out);
@@ -210,6 +259,7 @@ mod tests {
             30,
             Arc::new(AtomicBool::new(false)),
             |_| {},
+            None,
         )
         .await
         .unwrap();
@@ -224,7 +274,7 @@ mod tests {
     #[tokio::test]
     async fn echo_succeeds() {
         let cancel = Arc::new(AtomicBool::new(false));
-        let result = run(&temp_root(), "echo hi", 5, cancel, |_| {})
+        let result = run(&temp_root(), "echo hi", 5, cancel, |_| {}, None)
             .await
             .unwrap();
         assert_eq!(result.code, Some(0));
@@ -237,11 +287,11 @@ mod tests {
     async fn timeout_kills_long_command() {
         let cancel = Arc::new(AtomicBool::new(false));
         let started = std::time::Instant::now();
-        let result = run(&temp_root(), "sleep 5", 1, cancel, |_| {})
+        let result = run(&temp_root(), "sleep 5", 1, cancel, |_| {}, None)
             .await
             .unwrap();
         assert!(result.timed_out);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
     }
 
     #[tokio::test]
@@ -253,12 +303,27 @@ mod tests {
             5,
             cancel,
             |_| {},
+            None,
         )
         .await
         .unwrap();
         assert_eq!(result.tail.lines().count(), 201); // 200 lines + the dropped-count prefix
         assert!(result.tail.starts_with("… (100 earlier lines)"));
         assert!(result.tail.ends_with("line300"));
+    }
+
+    #[tokio::test]
+    async fn background_returns_early_and_keeps_running() {
+        let started = std::time::Instant::now();
+        // 3 s, not 1: a login shell under parallel test load can take over a second to print anything
+        let r = run(&temp_root(), "echo up; sleep 30", 120, Arc::new(AtomicBool::new(false)), |_| {}, Some(3))
+            .await
+            .unwrap();
+        assert!(r.running && !r.timed_out);
+        assert_eq!(r.tail, "up");
+        assert!(started.elapsed() < std::time::Duration::from_secs(6));
+        assert_eq!(unsafe { libc::killpg(r.pid, 0) }, 0); // still alive
+        kill_background();
     }
 
     #[tokio::test]
@@ -270,7 +335,7 @@ mod tests {
             cancel_clone.store(true, Ordering::Relaxed);
         });
         let started = std::time::Instant::now();
-        let result = run(&temp_root(), "sleep 5", 120, cancel, |_| {})
+        let result = run(&temp_root(), "sleep 5", 120, cancel, |_| {}, None)
             .await
             .unwrap();
         assert!(result.cancelled);

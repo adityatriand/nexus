@@ -1,6 +1,6 @@
 import { forwardRef, useId, useImperativeHandle, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowUp, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, ListPlus, Paperclip, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { Label } from "@/components/ui/label";
@@ -67,7 +67,7 @@ function slashPrefix(text: string, cursor: number): string | null {
 
 function filterItems(skills: SkillList, prefix: string): SkillMeta[] {
   const q = prefix.toLowerCase();
-  const match = (s: SkillMeta) => s.name.toLowerCase().includes(q);
+  const match = (s: SkillMeta) => s.enabled && s.name.toLowerCase().includes(q);
   return [...skills.commands.filter(match), ...skills.skills.filter(match)];
 }
 
@@ -75,8 +75,8 @@ function filterItems(skills: SkillList, prefix: string): SkillMeta[] {
 async function expandForSend(typed: string, skills: SkillList): Promise<{ content: string; display?: string }> {
   const parsed = parseSlash(typed);
   if (!parsed) return { content: typed };
-  const command = skills.commands.find((c) => c.name === parsed.name);
-  const skill = !command ? skills.skills.find((s) => s.name === parsed.name) : undefined;
+  const command = skills.commands.find((c) => c.enabled && c.name === parsed.name);
+  const skill = !command ? skills.skills.find((s) => s.enabled && s.name === parsed.name) : undefined;
   const match = command ?? skill;
   if (!match) return { content: typed };
   try {
@@ -280,7 +280,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
         <Textarea
           id="composer"
           rows={2}
-          placeholder="Ask about this repo, or type /brief to keep the turn small"
+          placeholder={sending ? "Type the next task — it runs after this one" : "Ask about this repo, or type /brief to keep the turn small"}
           className="min-h-10 resize-none border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           value={text}
           disabled={disabled}
@@ -361,12 +361,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(
             </Label>
           </div>
           <span className="text-xs text-muted-foreground">{`Context ${formatK(usedTokens)} / ${formatK(contextTokens)}`}</span>
+          {sending && text.trim() && (
+            <Button type="button" size="icon-lg" variant="outline" className="ml-auto rounded-lg" aria-label="Queue task" title="Queue (Enter)" onClick={send}>
+              <ListPlus />
+            </Button>
+          )}
           {sending ? (
             <Button
               type="button"
               size="icon-lg"
               variant="outline"
-              className="ml-auto rounded-lg"
+              className={`rounded-lg ${text.trim() ? "" : "ml-auto"}`}
               aria-label="Stop"
               onClick={onStop}
             >

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { soundPlay } from "@/lib/tauri";
 
 // Keep in sync with the .splash-* timings in index.css
 const HOLD_MS = 2000;
@@ -14,10 +15,17 @@ const NODES = [
   { cx: 48, cy: 17, fill: "var(--warning)" },
 ];
 
+// StrictMode runs effects twice in dev; the launch sound must play once
+let soundPlayed = false;
+
 export function Splash({ onDone }: { onDone: () => void }) {
   const [leaving, setLeaving] = useState(false);
 
   useEffect(() => {
+    if (!soundPlayed) {
+      soundPlayed = true;
+      void soundPlay("splash").catch(() => {});
+    }
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const hold = reduced ? REDUCED_HOLD_MS : HOLD_MS;
     const leave = setTimeout(() => setLeaving(true), hold);

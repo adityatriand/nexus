@@ -44,6 +44,9 @@
     },
     "category": "DeveloperTool",
     "shortDescription": "Coding agent on free LLM APIs, with approvals and fallback.",
-    "copyright": "\u00a9 2026 Aditya Tri Ananda"
+    "copyright": "\u00a9 2026 Aditya Tri Ananda",
+    "resources": [
+      "sounds/*"
+    ]
   }
 }

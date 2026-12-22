@@ -79,7 +79,13 @@ export const TOOLS: ToolSchema[] = [
       description: "Run a shell command in the project root. Needs approval unless already allowlisted.",
       parameters: {
         type: "object",
-        properties: { command: { type: "string" } },
+        properties: {
+          command: { type: "string" },
+          background: {
+            type: "boolean",
+            description: "true for dev servers, watchers and anything that never exits: returns after 10s and leaves it running",
+          },
+        },
         required: ["command"],
       },
     },

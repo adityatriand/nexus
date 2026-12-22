@@ -272,6 +272,7 @@ async fn cmd_run(
     request_id: String,
     command: String,
     timeout_s: Option<u64>,
+    background: Option<bool>,
     on_line: tauri::ipc::Channel<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<cmd::CmdResult, String> {
@@ -290,10 +291,33 @@ async fn cmd_run(
         move |line| {
             let _ = on_line.send(line);
         },
+        // a server keeps its output open forever: hand back the first 10 s and leave it running
+        background.unwrap_or(false).then_some(10),
     )
     .await;
     state.cancels.lock().unwrap().remove(&request_id);
     result
+}
+
+/// Plays one of the bundled Nexus sounds (src-tauri/sounds, made by scripts/make-sounds.mjs) without blocking.
+#[tauri::command]
+fn sound_play(name: String, app: tauri::AppHandle) -> Result<(), String> {
+    // fixed names only: the name becomes part of a file path
+    if !["splash", "done", "attention"].contains(&name.as_str()) {
+        return Err("unknown sound".to_string());
+    }
+    let path = app
+        .path()
+        .resolve(format!("sounds/{name}.wav"), tauri::path::BaseDirectory::Resource)
+        .map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new("/usr/bin/afplay")
+        .arg(path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -311,25 +335,48 @@ fn skills_ctx(
         std::path::PathBuf,
         Option<std::path::PathBuf>,
         Vec<std::path::PathBuf>,
-        bool,
+        Vec<String>,
     ),
     String,
 > {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let (extras, builtin) = {
+    let (extras, disabled) = {
         let cfg = state.config.lock().unwrap();
         let extras = config::imported_skill_dirs(&home, &cfg.skills)
             .into_iter()
             .map(std::path::PathBuf::from)
             .collect();
-        (extras, cfg.skills.builtin)
+        (extras, disabled_skills(&cfg.skills))
     };
     Ok((
         home,
         state.project.lock().unwrap().clone(),
         extras,
-        builtin,
+        disabled,
     ))
+}
+
+/// Turned-off ids; a config from the old all-or-nothing switch (builtin = false) still has every built-in off.
+fn disabled_skills(skills: &config::SkillsConfig) -> Vec<String> {
+    let mut disabled = skills.disabled.clone();
+    if !skills.builtin {
+        disabled.extend(skills::builtin_ids());
+    }
+    disabled
+}
+
+#[tauri::command]
+fn skills_toggle(id: String, enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let mut cfg = state.config.lock().unwrap();
+    cfg.skills.disabled = disabled_skills(&cfg.skills);
+    cfg.skills.builtin = true;
+    cfg.skills.disabled.retain(|d| d != &id);
+    if !enabled {
+        cfg.skills.disabled.push(id);
+    }
+    cfg.skills.disabled.sort();
+    cfg.skills.disabled.dedup();
+    config::save(&state.path, &cfg)
 }
 
 #[tauri::command]
@@ -337,9 +384,9 @@ async fn skills_scan(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<skills::SkillList, String> {
-    let (home, project, extras, builtin) = skills_ctx(&app, &state)?;
+    let (home, project, extras, disabled) = skills_ctx(&app, &state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        skills::scan(&home, project.as_deref(), &extras, builtin)
+        skills::scan(&home, project.as_deref(), &extras, &disabled)
     })
     .await
     .map_err(|e| e.to_string())
@@ -351,9 +398,9 @@ async fn skills_read(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let (home, project, extras, builtin) = skills_ctx(&app, &state)?;
+    let (home, project, extras, disabled) = skills_ctx(&app, &state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        skills::read(&home, project.as_deref(), &extras, builtin, &id)
+        skills::read(&home, project.as_deref(), &extras, &disabled, &id)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -562,9 +609,10 @@ async fn llm_models(
 #[tauri::command]
 async fn llm_test(
     provider_id: String,
+    key_index: Option<usize>,
     state: tauri::State<'_, AppState>,
 ) -> Result<llm::TestResult, String> {
-    let provider = {
+    let mut provider = {
         let cfg = state.config.lock().unwrap();
         cfg.providers
             .iter()
@@ -572,7 +620,21 @@ async fn llm_test(
             .cloned()
             .ok_or_else(|| "unknown provider".to_string())?
     };
+    use_key(&mut provider, key_index.unwrap_or(0))?;
     llm::test_provider(&provider).await
+}
+
+/// Points the provider at its key number `index` (and that key's account id), as the router picks it.
+fn use_key(provider: &mut config::ProviderConfig, index: usize) -> Result<(), String> {
+    let keys = config::provider_keys(provider);
+    provider.api_key = keys
+        .get(index)
+        .cloned()
+        .ok_or_else(|| format!("No API key for {}", provider.name))?;
+    if let Some(account) = config::account_for_key(provider, index) {
+        provider.account_id = Some(account);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -592,15 +654,7 @@ async fn llm_chat(
             .find(|p| p.id == provider_id)
             .cloned()
             .ok_or_else(|| "unknown provider".to_string())?;
-        let keys = config::provider_keys(&provider);
-        let index = key_index.unwrap_or(0);
-        provider.api_key = keys
-            .get(index)
-            .cloned()
-            .ok_or_else(|| format!("No API key for {}", provider.name))?;
-        if let Some(account) = config::account_for_key(&provider, index) {
-            provider.account_id = Some(account);
-        }
+        use_key(&mut provider, key_index.unwrap_or(0))?;
         let extra_keys = cfg
             .providers
             .iter()
@@ -738,12 +792,14 @@ pub fn run() {
             router_stats,
             cmd_run,
             cmd_cancel,
+            sound_play,
             perms_get,
             perms_set,
             skills_scan,
             skills_read,
             skills_config_get,
             skills_config_set,
+            skills_toggle,
             import_list,
             import_read,
             update::check_update,
@@ -751,6 +807,11 @@ pub fn run() {
             context_get,
             context_set,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                cmd::kill_background();
+            }
+        });
 }

@@ -3,10 +3,9 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { SkillList, SkillMeta } from "@/lib/tauri";
-import { skillsConfigGet, skillsConfigSet, skillsScan } from "@/lib/tauri";
+import { skillsConfigGet, skillsConfigSet, skillsScan, skillsToggle } from "@/lib/tauri";
 
 const SOURCE_LABEL: Record<SkillMeta["source"], string> = {
   project: "project",
@@ -15,7 +14,7 @@ const SOURCE_LABEL: Record<SkillMeta["source"], string> = {
   builtin: "built in",
 };
 
-function SkillGroup({ title, items }: { title: string; items: SkillMeta[] }) {
+function SkillGroup({ title, items, onToggle }: { title: string; items: SkillMeta[]; onToggle: (item: SkillMeta, enabled: boolean) => void }) {
   return (
     <div className="flex flex-col gap-2">
       <h3 className="text-sm font-semibold">{title}</h3>
@@ -24,8 +23,8 @@ function SkillGroup({ title, items }: { title: string; items: SkillMeta[] }) {
       ) : (
         <ul className="flex flex-col gap-1">
           {items.map((item) => (
-            <li key={item.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
-              <div className="flex min-w-0 flex-col">
+            <li key={item.id} className="flex items-center gap-3 rounded-md border border-border bg-card px-3 py-2 text-sm">
+              <div className={`flex min-w-0 flex-1 flex-col ${item.enabled ? "" : "opacity-50"}`}>
                 <span className="font-mono">
                   {`/${item.name}`}
                   {item.argument_hint && <span className="ml-1 text-xs text-muted-foreground">{item.argument_hint}</span>}
@@ -33,8 +32,13 @@ function SkillGroup({ title, items }: { title: string; items: SkillMeta[] }) {
                 <span className="truncate text-xs text-muted-foreground">{item.description}</span>
               </div>
               <Badge variant="outline" className="shrink-0">
-                {SOURCE_LABEL[item.source]}
+                {item.applied ? "always on" : SOURCE_LABEL[item.source]}
               </Badge>
+              <Switch
+                checked={item.enabled}
+                aria-label={`${item.enabled ? "Turn off" : "Turn on"} ${item.name}`}
+                onCheckedChange={(checked) => onToggle(item, checked)}
+              />
             </li>
           ))}
         </ul>
@@ -46,7 +50,6 @@ function SkillGroup({ title, items }: { title: string; items: SkillMeta[] }) {
 export function SkillsSection() {
   const [list, setList] = useState<SkillList>({ skills: [], commands: [], applied: "" });
   const [dirs, setDirs] = useState<string[]>([]);
-  const [builtin, setBuiltin] = useState(true);
   const [error, setError] = useState("");
 
   const reload = useCallback(async () => {
@@ -60,19 +63,14 @@ export function SkillsSection() {
 
   useEffect(() => {
     skillsConfigGet()
-      .then((c) => {
-        setDirs(c.dirs);
-        setBuiltin(c.builtin);
-      })
+      .then((c) => setDirs(c.dirs))
       .catch((e) => setError(String(e)));
     reload();
   }, [reload]);
 
-  const saveConfig = async (nextDirs: string[], nextBuiltin: boolean) => {
+  const saveDirs = async (next: string[]) => {
     try {
-      const saved = await skillsConfigSet(nextDirs, nextBuiltin);
-      setDirs(saved.dirs);
-      setBuiltin(saved.builtin);
+      setDirs((await skillsConfigSet(next)).dirs);
       setError("");
       await reload();
     } catch (e) {
@@ -80,7 +78,20 @@ export function SkillsSection() {
     }
   };
 
-  const saveDirs = (next: string[]) => saveConfig(next, builtin);
+  const toggle = async (item: SkillMeta, enabled: boolean) => {
+    // optimistic, so the switch moves at once; reload brings back the applied text and the real state
+    setList((l) => {
+      const flip = (items: SkillMeta[]) => items.map((s) => (s.id === item.id ? { ...s, enabled } : s));
+      return { ...l, skills: flip(l.skills), commands: flip(l.commands) };
+    });
+    try {
+      await skillsToggle(item.id, enabled);
+      setError("");
+    } catch (e) {
+      setError(String(e));
+    }
+    await reload();
+  };
 
   const addFolder = async () => {
     const picked = await openDialog({ directory: true, multiple: false });
@@ -98,18 +109,11 @@ export function SkillsSection() {
       <p className="text-sm text-muted-foreground">
         Folders of <code className="font-mono text-foreground">SKILL.md</code> skills and command{" "}
         <code className="font-mono text-foreground">.md</code> files. Type <code className="font-mono text-primary">/name</code> in the
-        composer. Built-in skills <code className="font-mono text-foreground">small-edits</code> and{" "}
-        <code className="font-mono text-foreground">short-replies</code> apply on every action until you turn them off.{" "}
-        <code className="font-mono text-foreground">/brief</code>, <code className="font-mono text-foreground">/ask</code>,{" "}
-        <code className="font-mono text-foreground">/fix</code>, <code className="font-mono text-foreground">/review</code>, and{" "}
-        <code className="font-mono text-foreground">/locate</code> stay available while built-in skills are on. A file with the same name in{" "}
+        composer. Every skill and command has its own switch; Nexus's built-in ones are on until you turn them off.{" "}
+        <code className="font-mono text-foreground">small-edits</code> and <code className="font-mono text-foreground">short-replies</code> are
+        always on in every action; the rest load only when they fit the task or you type them. A file with the same name in{" "}
         <code className="font-mono text-foreground">~/.nexus</code> replaces the built-in one.
       </p>
-
-      <Label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-        <Switch checked={builtin} onCheckedChange={(checked) => void saveConfig(dirs, checked)} />
-        {builtin ? "Built-in skills · on" : "Built-in skills · off, only your own skills"}
-      </Label>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <div className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3.5">
@@ -150,8 +154,8 @@ export function SkillsSection() {
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
-      <SkillGroup title="Commands" items={list.commands} />
-      <SkillGroup title="Skills" items={list.skills} />
+      <SkillGroup title="Commands" items={list.commands} onToggle={toggle} />
+      <SkillGroup title="Skills" items={list.skills} onToggle={toggle} />
     </div>
   );
 }

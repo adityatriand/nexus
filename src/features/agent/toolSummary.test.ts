@@ -28,6 +28,11 @@ describe("summarizeSteps", () => {
     const failed = { ...tool("run_command"), status: "ran" as const, summary: "npm run build — exit 127" };
     expect(summarizeSteps([tool("read_file"), failed])).toBe("Read 1 file · ran 1 command · 1 failed");
   });
+
+  it("does not count a server left running in the background as failed", () => {
+    const server = { ...tool("run_command"), status: "ran" as const, summary: "npm run dev — running" };
+    expect(summarizeSteps([server])).toBe("Ran 1 command");
+  });
 });
 
 describe("editStats", () => {
@@ -48,6 +53,7 @@ describe("commandOutcome", () => {
   it("reads 'timed out' and 'cancelled'", () => {
     expect(commandOutcome("sleep 999 — timed out")).toBe("timed out");
     expect(commandOutcome("sleep 999 — cancelled")).toBe("cancelled");
+    expect(commandOutcome("npm run dev — running")).toBe("running");
   });
 
   it("returns null when the summary has no outcome", () => {

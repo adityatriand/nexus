@@ -82,6 +82,9 @@ pub struct SkillsConfig {
     /// When true, built-in skills are part of every action. Turn off to use only your own skills.
     #[serde(default = "default_include_claude")]
     pub builtin: bool,
+    /// Skill and command ids turned off one by one in Settings (e.g. "skill:builtin:ui-design").
+    #[serde(default)]
+    pub disabled: Vec<String>,
 }
 
 fn default_include_claude() -> bool {
@@ -94,6 +97,7 @@ impl Default for SkillsConfig {
             include_claude: true,
             extra_dirs: Vec::new(),
             builtin: true,
+            disabled: Vec::new(),
         }
     }
 }

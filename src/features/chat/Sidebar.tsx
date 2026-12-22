@@ -1,32 +1,25 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Import, Lock, MoreHorizontal, Plus, Search, Settings as SettingsIcon } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { FolderOpen, FolderPlus, Import, MessageSquare, MoreHorizontal, Plus, Search, Settings as SettingsIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ContextFolders } from "@/features/chat/ContextFolders";
 import { sessionToMarkdown } from "@/features/chat/sessionToMarkdown";
 import { dayKey } from "@/features/router/router";
-import { PrivacyChoices } from "@/features/settings/PrivacyChoices";
-import type { ContextFolder, PrivacySettings, ProjectInfo, SessionHit, SessionSummary } from "@/lib/tauri";
-import { exportMarkdown, privacyProjectSet, sessionLoad, sessionsSearch } from "@/lib/tauri";
+import type { SessionHit, SessionSummary } from "@/lib/tauri";
+import { exportMarkdown, sessionLoad, sessionsSearch } from "@/lib/tauri";
 
 type Props = {
   sessions: SessionSummary[];
   currentId: string | null;
-  project: ProjectInfo | null;
-  privacy: PrivacySettings;
-  onPrivacyChange: (next: PrivacySettings) => void;
-  onNew: () => void;
+  onNew: (projectRoot: string | null) => void;
+  onChooseFolder: () => void;
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, title: string) => void;
-  onOpenProject: () => void;
   onOpenSettings: (section?: string) => void;
   onImportChat: () => void;
-  onContextChange: (context: ContextFolder[]) => void;
 };
 
 const DAY_MS = 86_400_000;
@@ -34,23 +27,21 @@ const DAY_MS = 86_400_000;
 export function Sidebar({
   sessions,
   currentId,
-  project,
-  privacy,
-  onPrivacyChange,
   onNew,
+  onChooseFolder,
   onOpen,
   onDelete,
   onRename,
-  onOpenProject,
   onOpenSettings,
   onImportChat,
-  onContextChange,
 }: Props) {
+  const [newOpen, setNewOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
   const [pendingRename, setPendingRename] = useState<{ id: string; title: string } | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SessionHit[]>([]);
+  const recents = [...new Set(sessions.map((s) => s.project_root).filter((r): r is string => Boolean(r)))].slice(0, 5);
   const now = Date.now();
   const today = dayKey("local", now);
   const yesterday = dayKey("local", now - DAY_MS);
@@ -70,10 +61,6 @@ export function Sidebar({
     }, 250);
     return () => clearTimeout(timer);
   }, [query]);
-
-  const handleProjectPrivacy = async (guard: boolean | null) => {
-    onPrivacyChange(await privacyProjectSet(guard));
-  };
 
   const handleExport = async (id: string, title: string) => {
     const session = await sessionLoad(id);
@@ -153,59 +140,70 @@ export function Sidebar({
         <span className="font-display text-lg font-semibold tracking-wide">nexus</span>
       </div>
 
-      <div className="flex items-stretch gap-1 rounded-md border border-border bg-popover pr-1">
-        <button type="button" onClick={onOpenProject} className="flex min-h-11 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left">
-          <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
-          {project ? (
-            <span className="flex min-w-0 flex-col">
-              <span className="truncate text-sm font-semibold">{project.name}</span>
-              <span className="truncate font-mono text-xs text-muted-foreground">{project.root}</span>
-            </span>
-          ) : (
-            <span className="text-sm font-semibold">Open project</span>
-          )}
-        </button>
-        {project && (
-          <Popover>
+      <div className="flex flex-col gap-2">
+        <div className="flex gap-2">
+          <Popover open={newOpen} onOpenChange={setNewOpen}>
             <PopoverTrigger asChild>
-              <button type="button" aria-label={`Project privacy: ${privacy.effective ? "Private" : "Open"} — change`} className="flex shrink-0 items-center">
-                <Badge variant="outline" className={privacy.effective ? "text-success" : "text-muted-foreground"}>
-                  <Lock className="size-3" />
-                  {privacy.effective ? "Private" : "Open"}
-                </Badge>
-              </button>
+              <Button type="button" className="h-9 flex-1" title="New session (⌘N starts in the current project)">
+                <Plus /> New session
+              </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-72 p-2">
-              <PrivacyChoices privacy={privacy} onSelect={handleProjectPrivacy} />
+            <PopoverContent align="start" className="w-64 p-1">
+              {recents.length > 0 && <p className="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">Recent projects</p>}
+              {recents.map((root) => (
+                <button
+                  key={root}
+                  type="button"
+                  title={root}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
+                  onClick={() => {
+                    setNewOpen(false);
+                    onNew(root);
+                  }}
+                >
+                  <FolderOpen />
+                  <span className="truncate">{root.split("/").filter(Boolean).pop() ?? root}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
+                onClick={() => {
+                  setNewOpen(false);
+                  onChooseFolder();
+                }}
+              >
+                <FolderPlus /> Choose folder…
+              </button>
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent/50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
+                onClick={() => {
+                  setNewOpen(false);
+                  onNew(null);
+                }}
+              >
+                <MessageSquare /> No project (chat only)
+              </button>
             </PopoverContent>
           </Popover>
+          <Button type="button" variant="outline" size="icon" aria-label="Import chat" title="Import chat" onClick={onImportChat}>
+            <Import />
+          </Button>
+        </div>
+        {sessions.length > 0 && (
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="Search sessions"
+              placeholder="Search sessions"
+              className="h-9 pl-9 text-sm"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
         )}
-      </div>
-
-      {project && <ContextFolders folders={project.context} onChange={onContextChange} />}
-
-      <Button type="button" className="h-11" title="New session (⌘N)" onClick={onNew}>
-        <Plus /> New session
-      </Button>
-
-      <button
-        type="button"
-        onClick={onImportChat}
-        className="flex h-9 items-center gap-2 rounded-md px-2 text-left text-sm text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-      >
-        <Import className="size-4 shrink-0" /> Import chat
-      </button>
-
-      <div className="relative px-0.5">
-        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          type="search"
-          aria-label="Search sessions"
-          placeholder="Search sessions"
-          className="h-8 pl-8 text-xs"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
       </div>
 
       <nav aria-label="Sessions" className="flex flex-col gap-3 overflow-y-auto">

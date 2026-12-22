@@ -25,6 +25,8 @@ describe("prompt budget (5.3 skills block)", () => {
       description: "x".repeat(150),
       argument_hint: null,
       source: "nexus",
+      applied: false,
+      enabled: true,
     }));
     expect(estimateTokens([{ content: skillsPromptBlock(skills) }])).toBeLessThanOrEqual(1800);
   });
@@ -38,5 +40,19 @@ describe("prompt budget (context folders)", () => {
       readme: "y".repeat(3000),
     }));
     expect(contextFoldersPromptBlock(folders).length).toBeLessThanOrEqual(5_020);
+  });
+});
+
+describe("skills block", () => {
+  it("offers on-demand built-ins like ui-design but not the ones already applied", () => {
+    const base = { kind: "skill" as const, argument_hint: null, source: "builtin" as const };
+    const block = skillsPromptBlock([
+      { ...base, id: "a", name: "small-edits", description: "d", applied: true, enabled: true },
+      { ...base, id: "b", name: "ui-design", description: "d", applied: false, enabled: true },
+      { ...base, id: "c", name: "turned-off", description: "d", applied: false, enabled: false },
+    ]);
+    expect(block).toContain("ui-design");
+    expect(block).not.toContain("small-edits");
+    expect(block).not.toContain("turned-off");
   });
 });

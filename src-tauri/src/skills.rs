@@ -16,6 +16,10 @@ pub struct SkillMeta {
     pub description: String,
     pub argument_hint: Option<String>,
     pub source: String, // "project" | "nexus" | "import" | "builtin"
+    /// Already in the system prompt on every action, so not offered to use_skill.
+    pub applied: bool,
+    /// Turned off in Settings › Skills: listed there, hidden from the agent and the / menu.
+    pub enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -38,21 +42,32 @@ struct Builtin {
     description: &'static str,
     argument_hint: Option<&'static str>,
     body: &'static str,
+    /// true: the body goes in the system prompt on every action. false: the model loads it with use_skill when it fits.
+    always: bool,
 }
 
-/// Short skills whose text is placed in the prompt, so they apply on every action.
+/// Built-in skills: short rules applied on every action, and longer guides loaded with use_skill.
 const BUILTIN_SKILLS: &[Builtin] = &[
     Builtin {
         name: "small-edits",
         description: "Smallest change, no extra refactor",
         argument_hint: None,
-        body: "Change only what was asked. Do not refactor, reformat, or add features. Read a file before you edit it, and only the files you will change.",
+        body: include_str!("../skills/small-edits.md"),
+        always: true,
     },
     Builtin {
         name: "short-replies",
         description: "No preamble, no recap",
         argument_hint: None,
-        body: "No preamble and no recap. Do not paste file contents you already read. End with the files you changed and whether the check passed.",
+        body: include_str!("../skills/short-replies.md"),
+        always: true,
+    },
+    Builtin {
+        name: "ui-design",
+        description: "Load before creating or changing any UI: layout, spacing, type, color, states",
+        argument_hint: None,
+        body: include_str!("../skills/ui-design.md"),
+        always: false,
     },
 ];
 
@@ -62,31 +77,36 @@ const BUILTINS: &[Builtin] = &[
         name: "brief",
         description: "Short answer, so the turn stays small",
         argument_hint: Some("[question]"),
-        body: "Answer in at most 6 lines. No preamble and no recap. Name a file only if you change it.\n\n$ARGUMENTS",
+        body: include_str!("../skills/commands/brief.md"),
+        always: false,
     },
     Builtin {
         name: "ask",
         description: "Read-only answer. No edits, no commands",
         argument_hint: Some("[question]"),
-        body: "Answer from the project using only read_file, list_dir, and search. Do not edit files or run commands. Keep the answer under 12 lines.\n\n$ARGUMENTS",
+        body: include_str!("../skills/commands/ask.md"),
+        always: false,
     },
     Builtin {
         name: "fix",
         description: "Smallest change that fixes this",
         argument_hint: Some("[bug]"),
-        body: "Make the smallest change that fixes this. Do not refactor, reformat, or add features. Read only the files you will edit. End with one line naming those files.\n\n$ARGUMENTS",
+        body: include_str!("../skills/commands/fix.md"),
+        always: false,
     },
     Builtin {
         name: "review",
         description: "At most 5 review bullets, no edits",
         argument_hint: Some("[what to review]"),
-        body: "Read-only review. At most 5 bullets, each a bug, a risk, or a missing check. Do not edit files and do not praise the code.\n\n$ARGUMENTS",
+        body: include_str!("../skills/commands/review.md"),
+        always: false,
     },
     Builtin {
         name: "locate",
         description: "File paths and line numbers only",
         argument_hint: Some("[what to find]"),
-        body: "Find where this lives. Reply with file paths and line numbers only. Do not edit.\n\n$ARGUMENTS",
+        body: include_str!("../skills/commands/locate.md"),
+        always: false,
     },
 ];
 
@@ -275,6 +295,8 @@ fn scan_skills(dir: &Path, source: &str) -> Vec<(String, Found)> {
             description,
             argument_hint: None,
             source: source.to_string(),
+            applied: false,
+            enabled: true,
         };
         out.push((
             name,
@@ -304,6 +326,8 @@ fn command_meta(path: &Path, name: &str, source: &str) -> Option<Found> {
             description,
             argument_hint,
             source: source.to_string(),
+            applied: false,
+            enabled: true,
         },
         path: path.to_path_buf(),
         body: None,
@@ -384,19 +408,31 @@ fn builtin_found(kind: &str, item: &Builtin) -> Found {
             description: item.description.to_string(),
             argument_hint: item.argument_hint.map(str::to_string),
             source: "builtin".to_string(),
+            applied: item.always,
+            enabled: true,
         },
         path: PathBuf::new(),
         body: Some(item.body.to_string()),
     }
 }
 
+/// Ids of every built-in skill and command, as they appear in SkillMeta.id.
+pub fn builtin_ids() -> Vec<String> {
+    BUILTIN_SKILLS
+        .iter()
+        .map(|item| format!("skill:builtin:{}", item.name))
+        .chain(BUILTINS.iter().map(|item| format!("command:builtin:{}", item.name)))
+        .collect()
+}
+
 fn applied_text(skills: &HashMap<String, Found>) -> String {
     let lines: Vec<String> = BUILTIN_SKILLS
         .iter()
+        .filter(|item| item.always)
         .filter(|item| {
             skills
                 .get(item.name)
-                .is_some_and(|found| found.meta.source == "builtin")
+                .is_some_and(|found| found.meta.source == "builtin" && found.meta.enabled)
         })
         .map(|item| format!("- {}: {}", item.name, item.body))
         .collect();
@@ -414,7 +450,7 @@ fn scan_all(
     home: &Path,
     project: Option<&Path>,
     extra_dirs: &[PathBuf],
-    builtin: bool,
+    disabled: &[String],
 ) -> (Vec<Found>, Vec<Found>, String) {
     let mut skills: HashMap<String, Found> = HashMap::new();
     let mut commands: HashMap<String, Found> = HashMap::new();
@@ -427,23 +463,20 @@ fn scan_all(
         }
     }
     // A file on disk with the same name wins, so people can replace a built-in.
-    if builtin {
-        for item in BUILTIN_SKILLS {
-            skills
-                .entry(item.name.to_string())
-                .or_insert_with(|| builtin_found("skill", item));
-        }
-        for item in BUILTINS {
-            commands
-                .entry(item.name.to_string())
-                .or_insert_with(|| builtin_found("command", item));
-        }
+    for item in BUILTIN_SKILLS {
+        skills
+            .entry(item.name.to_string())
+            .or_insert_with(|| builtin_found("skill", item));
     }
-    let applied = if builtin {
-        applied_text(&skills)
-    } else {
-        String::new()
-    };
+    for item in BUILTINS {
+        commands
+            .entry(item.name.to_string())
+            .or_insert_with(|| builtin_found("command", item));
+    }
+    for found in skills.values_mut().chain(commands.values_mut()) {
+        found.meta.enabled = !disabled.contains(&found.meta.id);
+    }
+    let applied = applied_text(&skills);
     let mut skills: Vec<Found> = skills.into_values().collect();
     let mut commands: Vec<Found> = commands.into_values().collect();
     skills.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
@@ -455,9 +488,9 @@ pub fn scan(
     home: &Path,
     project: Option<&Path>,
     extra_dirs: &[PathBuf],
-    builtin: bool,
+    disabled: &[String],
 ) -> SkillList {
-    let (skills, commands, applied) = scan_all(home, project, extra_dirs, builtin);
+    let (skills, commands, applied) = scan_all(home, project, extra_dirs, disabled);
     SkillList {
         skills: skills.into_iter().map(|f| f.meta).collect(),
         commands: commands.into_iter().map(|f| f.meta).collect(),
@@ -469,14 +502,14 @@ pub fn read(
     home: &Path,
     project: Option<&Path>,
     extra_dirs: &[PathBuf],
-    builtin: bool,
+    disabled: &[String],
     id: &str,
 ) -> Result<String, String> {
-    let (skills, commands, _) = scan_all(home, project, extra_dirs, builtin);
+    let (skills, commands, _) = scan_all(home, project, extra_dirs, disabled);
     let found = skills
         .into_iter()
         .chain(commands)
-        .find(|f| f.meta.id == id)
+        .find(|f| f.meta.id == id && f.meta.enabled)
         .ok_or_else(|| "unknown skill or command".to_string())?;
     let text = match found.body {
         Some(text) => text,
@@ -547,7 +580,7 @@ mod tests {
             "---\ndescription: from claude\n---\nbody",
         );
         let extra = [home.join(".claude")];
-        let list = scan(&home, Some(&project), &extra, true);
+        let list = scan(&home, Some(&project), &extra, &[]);
         let alpha = list.skills.iter().find(|s| s.name == "alpha").unwrap();
         assert_eq!(alpha.source, "project");
         assert_eq!(alpha.description, "from project");
@@ -557,10 +590,10 @@ mod tests {
     fn extra_dir_is_opt_in_and_labeled_import() {
         let home = temp_dir();
         write(&home.join(".claude/skills/only-claude/SKILL.md"), "body");
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         assert!(list.skills.iter().all(|s| s.source == "builtin"));
         let extra = [home.join(".claude")];
-        let list = scan(&home, None, &extra, true);
+        let list = scan(&home, None, &extra, &[]);
         let imported = list.skills.iter().find(|s| s.name == "only-claude").unwrap();
         assert_eq!(imported.source, "import");
     }
@@ -574,7 +607,7 @@ mod tests {
             "---\ndescription: mine\n---\nbody",
         );
         let extra = [folder];
-        let list = scan(&home, None, &extra, true);
+        let list = scan(&home, None, &extra, &[]);
         let mine = list.skills.iter().find(|s| s.name == "mine").unwrap();
         assert_eq!(mine.source, "import");
     }
@@ -591,7 +624,7 @@ mod tests {
             &project.join(".claude/skills/alpha/SKILL.md"),
             "---\ndescription: from claude layout\n---\nbody",
         );
-        let list = scan(&home, Some(&project), &[], true);
+        let list = scan(&home, Some(&project), &[], &[]);
         let alpha = list.skills.iter().find(|s| s.name == "alpha").unwrap();
         assert_eq!(alpha.description, "from nexus layout");
     }
@@ -603,7 +636,7 @@ mod tests {
             &home.join(".nexus/commands/pr/summary.md"),
             "---\ndescription: summarise a pr\n---\nbody",
         );
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         let found = list
             .commands
             .iter()
@@ -637,7 +670,7 @@ mod tests {
             &home.join(".nexus/skills/beta/SKILL.md"),
             "---\nname: beta\n---\n\n  First real line  \nSecond line",
         );
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         assert_eq!(list.skills[0].description, "First real line");
     }
 
@@ -649,7 +682,7 @@ mod tests {
             &home.join(".nexus/commands/huge.md"),
             &format!("---\ndescription: short hint\n---\n{body}"),
         );
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         let huge = list.commands.iter().find(|c| c.name == "huge").expect("huge");
         assert_eq!(huge.description, "short hint");
     }
@@ -662,7 +695,7 @@ mod tests {
             &home.join(".nexus/commands/big.md"),
             &format!("---\ndescription: d\n---\n{}", long_body),
         );
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         let id = list
             .commands
             .iter()
@@ -670,7 +703,7 @@ mod tests {
             .expect("big command")
             .id
             .clone();
-        let text = read(&home, None, &[], true, &id).unwrap();
+        let text = read(&home, None, &[], &[], &id).unwrap();
         assert!(text.ends_with("\n… (truncated)"));
         assert!(text.chars().count() <= MAX_READ_CHARS + "\n… (truncated)".chars().count());
     }
@@ -678,14 +711,32 @@ mod tests {
     #[test]
     fn builtin_skills_apply_until_turned_off() {
         let home = temp_dir();
-        let on = scan(&home, None, &[], true);
+        let on = scan(&home, None, &[], &[]);
         assert!(on.applied.contains("small-edits"));
         assert!(on.applied.contains("short-replies"));
         assert!(on.skills.iter().any(|s| s.name == "small-edits" && s.source == "builtin"));
-        let off = scan(&home, None, &[], false);
+        // the UI guide is long: loaded on demand with use_skill, never pasted into every prompt
+        let ui = on.skills.iter().find(|s| s.name == "ui-design").unwrap();
+        assert!(!ui.applied);
+        assert!(!on.applied.contains("ui-design"));
+        let ui_body = read(&home, None, &[], &[], &ui.id).unwrap();
+        assert!(ui_body.contains("Start from the project"));
+        let off = scan(&home, None, &[], &builtin_ids());
         assert!(off.applied.is_empty());
-        assert!(off.skills.iter().all(|s| s.source != "builtin"));
-        assert!(off.commands.iter().all(|c| c.source != "builtin"));
+        // still listed so Settings can turn them back on, but disabled and unreadable
+        assert!(off.skills.iter().chain(&off.commands).filter(|s| s.source == "builtin").all(|s| !s.enabled));
+        assert!(read(&home, None, &[], &builtin_ids(), &ui.id).is_err());
+    }
+
+    #[test]
+    fn one_skill_turns_off_alone() {
+        let home = temp_dir();
+        let list = scan(&home, None, &[], &["skill:builtin:short-replies".to_string()]);
+        assert!(list.applied.contains("small-edits"));
+        assert!(!list.applied.contains("short-replies"));
+        let short = list.skills.iter().find(|s| s.name == "short-replies").unwrap();
+        assert!(!short.enabled);
+        assert!(list.commands.iter().all(|c| c.enabled));
     }
 
     #[test]
@@ -695,7 +746,7 @@ mod tests {
             &home.join(".nexus/skills/small-edits/SKILL.md"),
             "---\ndescription: my edits\n---\nUse my skill.\n",
         );
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         let skill = list.skills.iter().find(|s| s.name == "small-edits").unwrap();
         assert_eq!(skill.source, "nexus");
         assert!(!list.applied.contains("Change only what was asked"));
@@ -705,7 +756,7 @@ mod tests {
     #[test]
     fn builtin_commands_are_always_listed_and_readable() {
         let home = temp_dir();
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         let brief = list
             .commands
             .iter()
@@ -713,7 +764,7 @@ mod tests {
             .expect("brief");
         assert_eq!(brief.source, "builtin");
         assert_eq!(brief.kind, "command");
-        let text = read(&home, None, &[], true, &brief.id).unwrap();
+        let text = read(&home, None, &[], &[], &brief.id).unwrap();
         assert!(text.contains("$ARGUMENTS") || text.contains("6 lines"));
         assert!(!text.starts_with("---"));
     }
@@ -725,11 +776,11 @@ mod tests {
             &home.join(".nexus/commands/brief.md"),
             "---\ndescription: my brief\n---\nUse my version.\n",
         );
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         let briefs: Vec<_> = list.commands.iter().filter(|c| c.name == "brief").collect();
         assert_eq!(briefs.len(), 1);
         assert_eq!(briefs[0].source, "nexus");
-        let text = read(&home, None, &[], true, &briefs[0].id).unwrap();
+        let text = read(&home, None, &[], &[], &briefs[0].id).unwrap();
         assert!(text.contains("Use my version."));
     }
 
@@ -737,7 +788,7 @@ mod tests {
     fn read_unknown_id_errors() {
         let home = temp_dir();
         assert_eq!(
-            read(&home, None, &[], true, "skill:nexus:nope").unwrap_err(),
+            read(&home, None, &[], &[], "skill:nexus:nope").unwrap_err(),
             "unknown skill or command"
         );
     }
@@ -749,7 +800,7 @@ mod tests {
         write(&outside.join("SKILL.md"), "body");
         fs::create_dir_all(home.join(".nexus/skills")).unwrap();
         std::os::unix::fs::symlink(&outside, home.join(".nexus/skills/linked")).unwrap();
-        let list = scan(&home, None, &[], true);
+        let list = scan(&home, None, &[], &[]);
         assert!(list.skills.iter().all(|s| s.source == "builtin"));
     }
 }
@@ -761,7 +812,7 @@ mod tests {
 fn real_home_scan() {
     let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
     let extra = [home.join(".claude")];
-    let list = scan(&home, None, &extra, true);
+    let list = scan(&home, None, &extra, &[]);
     println!(
         "skills {} commands {}",
         list.skills.len(),

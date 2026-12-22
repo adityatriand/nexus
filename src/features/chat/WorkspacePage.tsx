@@ -1,20 +1,20 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowDown, History, Loader2, PanelLeft, PanelRight, TriangleAlert } from "lucide-react";
+import { ArrowDown, History, Loader2, Moon, PanelLeft, PanelRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChangesSheet } from "@/features/agent/ChangesSheet";
 import type { ApprovalDecision } from "@/features/agent/ApprovalCard";
 import { noProviderMessage, runAgentLoop, type TurnCommand, type TurnFile } from "@/features/agent/loop";
 import { Composer, type ComposerHandle } from "@/features/chat/Composer";
 import { findPath } from "@/features/chat/findPath";
 import { MessageList } from "@/features/chat/MessageList";
+import { ProjectMenu } from "@/features/chat/ProjectMenu";
 import { RouterPanel } from "@/features/chat/RouterPanel";
 import { Sidebar } from "@/features/chat/Sidebar";
 import { useBatchedDispatch, useChatStore } from "@/features/chat/store";
 import { ImportChatDialog } from "@/features/import/ImportChatDialog";
-import { notifyIfUnfocused } from "@/features/notify/notify";
+import { notify, notifyIfUnfocused } from "@/features/notify/notify";
 import { pick, type Usage } from "@/features/router/router";
 import { useStickyScroll } from "@/lib/useStickyScroll";
 import type { Checkpoint, ChatMessage, ContextFolder, DoneSummary, PrivacySettings, ProjectInfo, ProviderView, Session, SkillList, ToolCard } from "@/lib/tauri";
@@ -55,6 +55,13 @@ function loadDismissedDocs(): Set<string> {
 }
 
 // Builds the end-of-turn "Done" card message from what the agent loop (and the check command) reported.
+type QueuedTask = { content: string; display?: string; images?: string[] };
+
+function clock(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 function doneMessage(
   outcome: { status: DoneSummary["status"]; reason?: string },
   files: TurnFile[],
@@ -84,6 +91,20 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   const { dispatch, flush } = useBatchedDispatch(rawDispatch);
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [usage, setUsage] = useState<Usage>({});
+  // a retry after waiting out rate limits must see the cooldowns recorded during the wait, not the closure's copy
+  const usageRef = useRef(usage);
+  usageRef.current = usage;
+  // Away mode: edits apply without asking, rate limits are waited out, one summary notification at the end
+  const [away, setAway] = useState(false);
+  const awayRef = useRef(away);
+  awayRef.current = away;
+  const [queue, setQueue] = useState<QueuedTask[]>([]);
+  const queueRef = useRef<QueuedTask[]>([]);
+  const setQueueBoth = useCallback((next: QueuedTask[]) => {
+    queueRef.current = next;
+    setQueue(next);
+  }, []);
+  const sendingRef = useRef(false);
   const [privacy, setPrivacy] = useState<PrivacySettings>({ guard: true, project: null, effective: true });
   // sendWithFallback mutates this set as it walks the chain; invalidView is the read-only copy the UI renders from
   const invalidRef = useRef<Set<string>>(new Set());
@@ -159,7 +180,11 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
   }, []);
 
   const requestApproval = useCallback((toolCallId: string, tool: ToolCard): Promise<ApprovalDecision> => {
-    notifyIfUnfocused("Nexus needs your approval", `${tool.name} ${tool.summary}`);
+    // edits are checkpointed (undo from Changes), so Away mode applies them; commands still wait for you
+    if (awayRef.current && tool.permission === "edit") return Promise.resolve({ action: "allow" });
+    const title = "Nexus needs your approval";
+    if (awayRef.current) notify(title, `${tool.name} ${tool.summary}`, "attention");
+    else notifyIfUnfocused(title, `${tool.name} ${tool.summary}`, "attention");
     return new Promise((resolve) => {
       approvalsRef.current.set(toolCallId, resolve);
     });
@@ -172,20 +197,41 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     resolve(decision);
   }, []);
 
-  const handleNew = useCallback(() => {
-    dispatch({ type: "open", session: newSession() });
-    setProject(null);
-    setProjectError("");
-    sessionGrantsRef.current.editsAllowed = false;
-    setEditsAllowedView(false);
-    setCheckpoints([]);
-    scrollToBottom();
-  }, [dispatch, scrollToBottom]);
+  const startSession = useCallback(
+    async (root: string | null) => {
+      dispatch({ type: "open", session: { ...newSession(), project_root: root } });
+      setQueueBoth([]);
+      setProjectError("");
+      sessionGrantsRef.current.editsAllowed = false;
+      setEditsAllowedView(false);
+      setCheckpoints([]);
+      scrollToBottom();
+      if (!root) {
+        setProject(null);
+        return;
+      }
+      try {
+        setProject(await projectOpen(root));
+        loadSkills();
+      } catch (e) {
+        setProject(null);
+        setProjectError(String(e));
+      }
+    },
+    [dispatch, loadSkills, scrollToBottom],
+  );
+  // ⌘N: a new session in the current project, the common case
+  const handleNew = useCallback(() => void startSession(project?.root ?? null), [startSession, project]);
+  const handleChooseFolder = useCallback(async () => {
+    const path = await open({ directory: true });
+    if (path && !Array.isArray(path)) await startSession(path);
+  }, [startSession]);
 
   const handleOpen = useCallback(
     async (id: string) => {
       const session = await sessionLoad(id);
       dispatch({ type: "open", session });
+      setQueueBoth([]);
       sessionGrantsRef.current.editsAllowed = false;
       setEditsAllowedView(false);
       scrollToBottom();
@@ -431,7 +477,7 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       const result = await runAgentLoop({
         dispatch,
         providers,
-        usage,
+        usage: usageRef.current,
         invalid: invalidRef.current,
         pinned: currentRef.current?.pinned_provider ?? null,
         privacyGuard: privacy.effective,
@@ -459,6 +505,16 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       await refreshChanges(sessionId);
       const files = [...accFiles, ...result.files];
       const commands = [...accCommands, ...result.commands];
+
+      // Away mode: every provider is cooling down; wait for the earliest reset and carry on with the same turn
+      if (result.status === "no_provider" && result.until !== null && awayRef.current && !cancelledRef.current) {
+        onStatus(`waiting for rate limits until ${clock(result.until)}`);
+        while (Date.now() < result.until && !cancelledRef.current && awayRef.current) await new Promise((r) => setTimeout(r, 1000));
+        if (!cancelledRef.current) {
+          await runAgentAndCheck(currentRef.current?.messages ?? history, activeProject, sessionId, round, files, commands);
+          return;
+        }
+      }
 
       if (result.status === "cancelled" || !result.editsApplied) {
         const outcome =
@@ -529,9 +585,10 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
     [commandAllowlist, dispatch, onStatus, persistSession, privacy.effective, providers, requestApproval, runCheckCard, skills.applied, skills.skills, usage, refreshChanges],
   );
 
-  const handleSend = useCallback(
-    async (content: string, display?: string, images?: string[]) => {
-      const session = state.current;
+  const runTask = useCallback(
+    async ({ content, display, images }: QueuedTask) => {
+      // the ref, not state.current: a queued task starts after the previous one changed the session
+      const session = currentRef.current;
       if (!session) return;
       const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content, display, images, created_at: Date.now() };
       dispatch({ type: "append", message: userMsg });
@@ -567,21 +624,62 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
       cancelledRef.current = false;
       stepRef.current = 0;
       setStatus(null);
-      setSending(true);
       scrollToBottom();
 
       await runAgentAndCheck([...session.messages, userMsg], activeProject, session.id, 1);
 
       requestIdRef.current = null;
-      setSending(false);
       setStreamingId(null);
       setStatus(null);
       setInvalidView(new Set(invalidRef.current));
       setEditsAllowedView(sessionGrantsRef.current.editsAllowed);
       dispatch({ type: "sessions", sessions: await sessionsList() });
-      notifyIfUnfocused("Nexus finished", currentRef.current?.title || "New session");
     },
-    [dispatch, loadSkills, project, runAgentAndCheck, scrollToBottom, state.current],
+    [dispatch, loadSkills, project, runAgentAndCheck, scrollToBottom],
+  );
+
+  // Runs `first` (if any), then the queue in order, until it is empty or the user presses Stop.
+  const drain = useCallback(
+    async (first?: QueuedTask) => {
+      sendingRef.current = true;
+      setSending(true);
+      const startCount = currentRef.current?.messages.length ?? 0;
+      const shift = () => {
+        const [head, ...rest] = queueRef.current;
+        setQueueBoth(rest);
+        return head;
+      };
+      let task = first ?? shift();
+      while (task) {
+        await runTask(task);
+        if (cancelledRef.current) break;
+        task = shift();
+      }
+      sendingRef.current = false;
+      setSending(false);
+
+      const title = currentRef.current?.title || "New session";
+      const dones = (currentRef.current?.messages ?? []).slice(startCount).flatMap((m) => (m.done ? [m.done] : []));
+      if (awayRef.current && dones.length > 0) {
+        const ok = dones.filter((d) => d.status === "done").length;
+        const files = new Set(dones.flatMap((d) => d.files.map((f) => f.path))).size;
+        const parts = [`${ok} done`, dones.length > ok && `${dones.length - ok} failed or stopped`, `${files} file${files === 1 ? "" : "s"} changed`];
+        notify(`Nexus finished ${dones.length} task${dones.length === 1 ? "" : "s"} · ${title}`, parts.filter(Boolean).join(" · "));
+      } else {
+        notifyIfUnfocused("Nexus finished", title);
+      }
+    },
+    [runTask, setQueueBoth],
+  );
+
+  // While a turn runs, a new message joins the queue instead of being dropped.
+  const handleSend = useCallback(
+    async (content: string, display?: string, images?: string[]) => {
+      const task = { content, display, images };
+      if (sendingRef.current) setQueueBoth([...queueRef.current, task]);
+      else await drain(task);
+    },
+    [drain, setQueueBoth],
   );
 
   const handleApprovePlan = useCallback(async () => {
@@ -605,17 +703,13 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         <Sidebar
           sessions={state.sessions}
           currentId={state.current?.id ?? null}
-          project={project}
-          privacy={privacy}
-          onPrivacyChange={setPrivacy}
-          onNew={handleNew}
+          onNew={startSession}
+          onChooseFolder={handleChooseFolder}
           onOpen={handleOpen}
           onDelete={handleDelete}
           onRename={handleRename}
-          onOpenProject={handleOpenProject}
           onOpenSettings={onOpenSettings}
           onImportChat={() => setImportOpen(true)}
-          onContextChange={handleContextChange}
         />
       </aside>
 
@@ -627,11 +721,12 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
           <Sidebar
             sessions={state.sessions}
             currentId={state.current?.id ?? null}
-            project={project}
-            privacy={privacy}
-            onPrivacyChange={setPrivacy}
-            onNew={() => {
-              handleNew();
+            onNew={(root) => {
+              void startSession(root);
+              setSidebarOpen(false);
+            }}
+            onChooseFolder={() => {
+              void handleChooseFolder();
               setSidebarOpen(false);
             }}
             onOpen={(id) => {
@@ -640,13 +735,11 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
             }}
             onDelete={handleDelete}
             onRename={handleRename}
-            onOpenProject={handleOpenProject}
             onOpenSettings={onOpenSettings}
             onImportChat={() => {
               setImportOpen(true);
               setSidebarOpen(false);
             }}
-            onContextChange={handleContextChange}
           />
         </SheetContent>
       </Sheet>
@@ -666,7 +759,16 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
         {state.current ? (
           <>
             <header className="flex flex-wrap items-center gap-3 border-b border-border px-6 py-3.5">
-              <h2 className="flex-1 truncate font-display text-base font-semibold">{state.current.title || "New session"}</h2>
+              <h2 className="min-w-0 flex-1 truncate font-display text-base font-semibold">{state.current.title || "New session"}</h2>
+              {project && (
+                <ProjectMenu
+                  project={project}
+                  privacy={privacy}
+                  onPrivacyChange={setPrivacy}
+                  onChangeFolder={handleOpenProject}
+                  onContextChange={handleContextChange}
+                />
+              )}
               {checkpoints.length > 0 && (
                 <Button type="button" variant="outline" size="sm" onClick={() => setChangesOpen(true)}>
                   <History /> {`Changes · ${checkpoints.filter((c) => !c.reverted).length}`}
@@ -675,25 +777,19 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
               {project && (
                 <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-popover px-2.5 py-1 text-xs text-muted-foreground">
                   <span className={`size-2 rounded-full ${editsAllowedView ? "bg-success" : "bg-primary"}`} />
-                  {editsAllowedView ? "Edits allowed this session" : "Mode: Ask before edits"}
+                  {away ? "Edits auto (away)" : editsAllowedView ? "Edits allowed" : "Ask before edits"}
                 </span>
               )}
-              {project && !privacy.effective && (
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-1 text-xs text-warning">
-                        <TriangleAlert className="size-3" />
-                        Open project — data may be used for training
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      This project is set to Open: providers that may train on your data are allowed. Change it from the project button in the
-                      sidebar, or Settings › Privacy.
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              )}
+              <Button
+                type="button"
+                variant={away ? "default" : "outline"}
+                size="sm"
+                aria-pressed={away}
+                title="Away mode: edits apply without asking (commands still ask), rate limits are waited out, one notification when the queue is done"
+                onClick={() => setAway((a) => !a)}
+              >
+                <Moon /> Away
+              </Button>
             </header>
             {projectError && <p className="px-6 pt-2 text-sm text-destructive">{projectError}</p>}
             {project &&
@@ -758,9 +854,35 @@ export const WorkspacePage = forwardRef<WorkspaceHandle, Props>(function Workspa
                 </Button>
               </div>
             )}
+            {queue.length > 0 && (
+              <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-4 pb-1">
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="flex-1">{`Queued · ${queue.length}`}</span>
+                  {!sending && (
+                    <Button type="button" variant="ghost" size="xs" onClick={() => void drain()}>
+                      Run queue
+                    </Button>
+                  )}
+                </div>
+                {queue.map((task, i) => (
+                  <div key={i} className="flex items-center gap-2 rounded-md border border-border py-0.5 pr-0.5 pl-2 text-xs">
+                    <span className="min-w-0 flex-1 truncate">{task.display ?? task.content}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Remove queued task"
+                      onClick={() => setQueueBoth(queueRef.current.filter((_, j) => j !== i))}
+                    >
+                      <X />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
             <Composer
               ref={composerRef}
-              disabled={sending || noneAvailable?.provider === null}
+              disabled={!sending && !away && noneAvailable?.provider === null}
               sending={sending}
               projectRoot={project?.root ?? null}
               skills={skills}

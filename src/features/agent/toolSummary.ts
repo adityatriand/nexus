@@ -31,7 +31,7 @@ export function summarizeSteps(tools: ToolCard[]): string {
   const failed = tools.filter((t) => {
     if (t.status === "failed" || t.status === "denied") return true;
     const outcome = commandOutcome(t.summary);
-    return outcome !== null && outcome !== "exit 0";
+    return outcome !== null && outcome !== "exit 0" && outcome !== "running";
   }).length;
   return failed > 0 ? `${summary} · ${failed} failed` : summary;
 }
@@ -41,7 +41,7 @@ export function editStats(summary: string): string | null {
   return /(\+\d+ −\d+)$/.exec(summary)?.[1] ?? null;
 }
 
-// run_command/check summary ends in "— exit <n>" / "— timed out" / "— cancelled"
+// run_command/check summary ends in "— exit <n>" / "— timed out" / "— cancelled" / "— running"
 export function commandOutcome(summary: string): string | null {
-  return /(exit \d+|timed out|cancelled)$/.exec(summary)?.[1] ?? null;
+  return /(exit \d+|timed out|cancelled|running)$/.exec(summary)?.[1] ?? null;
 }

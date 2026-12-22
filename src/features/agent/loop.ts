@@ -49,6 +49,7 @@ edit_file needs an exact, unique old_text, copied from a prior read_file result 
 Prefer small, targeted edits over rewriting whole files.
 Be brief: no preamble and no recap of the request.
 Each run_command starts a fresh shell in the project root: chain setup in the same command (e.g. "nvm use 22 && npm test"); a project .nvmrc is applied automatically.
+Dev servers, watchers and other commands that never exit: run_command with background: true (never a trailing &), then check them with a separate command (e.g. curl).
 When you finish, end with a short summary: what you changed (files), how you checked it (commands and their
 result — say clearly if a check failed or could not run), and anything left to do. Never claim success if a
 check failed.`;
@@ -59,7 +60,7 @@ export const PLAN_MODE_RULES =
 
 // Only names + descriptions go in the prompt; the model loads the full body with use_skill (S-4).
 export function skillsPromptBlock(skills: SkillMeta[]): string {
-  const listed = skills.filter((s) => s.source !== "builtin").slice(0, 40);
+  const listed = skills.filter((s) => s.enabled && !s.applied).slice(0, 40);
   if (listed.length === 0) return "";
   const lines = listed.map((s) => `- ${s.name} — ${s.description.slice(0, 100)}`);
   return ["Skills — call use_skill(name) when one fits the task:", ...lines].join("\n");
@@ -362,9 +363,16 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
   opts.onRequestId(requestId);
   let res;
   try {
-    res = await cmdRun(requestId, command, undefined, (line) => {
-      opts.dispatch({ type: "appendToolOutput", id: msgId, delta: `${line}\n` });
-    });
+    const background = args.background === true || args.background === "true";
+    res = await cmdRun(
+      requestId,
+      command,
+      undefined,
+      (line) => {
+        opts.dispatch({ type: "appendToolOutput", id: msgId, delta: `${line}\n` });
+      },
+      background,
+    );
   } catch (e) {
     const text = `command failed to start: ${String(e)}`;
     turn.commands.push({ command, status: "failed to start" });
@@ -374,9 +382,14 @@ async function runCommand(tc: ToolCall, args: Record<string, unknown>, msgId: st
     opts.onRequestId(null);
   }
 
-  const status = res.cancelled ? "cancelled" : res.timed_out ? "timed out" : `exit ${res.code}`;
+  const status = res.cancelled ? "cancelled" : res.timed_out ? "timed out" : res.running ? "running" : `exit ${res.code}`;
   turn.commands.push({ command, status });
-  const text = capResult(`${status}\n${res.tail}`);
+  const note = res.running
+    ? ` in background (pid ${res.pid}); stop it with: kill -- -${res.pid}`
+    : res.timed_out
+      ? " (killed; for a server or watcher, rerun with background: true)"
+      : "";
+  const text = capResult(`${status}${note}\n${res.tail}`);
   patchMessage(opts.dispatch, msgId, { content: text, tool: { ...card, status: "ran", summary: `${command} — ${status}`, output: res.tail } });
   return text;
 }
@@ -392,7 +405,7 @@ function isGroq(p: ProviderView): boolean {
 export async function runAgentLoop(opts: RunAgentOpts): Promise<LoopResult> {
   const { dispatch } = opts;
   const planMode = opts.planMode ?? false;
-  const loadableSkills = opts.skills.filter((s) => s.source !== "builtin");
+  const loadableSkills = opts.skills.filter((s) => s.enabled && !s.applied);
   const readOnlyTools = TOOLS.filter((t) => permissionOf(t.function.name) === "read");
   const tools = opts.project
     ? planMode

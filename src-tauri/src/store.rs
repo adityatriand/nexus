@@ -95,6 +95,7 @@ pub struct SessionMeta {
     pub id: String,
     pub title: String,
     pub updated_at: i64,
+    pub project_root: Option<String>,
 }
 
 pub fn sessions_list(dir: &Path) -> Vec<SessionMeta> {
@@ -124,6 +125,7 @@ pub fn sessions_list(dir: &Path) -> Vec<SessionMeta> {
             id: id.to_string(),
             title: title.to_string(),
             updated_at,
+            project_root: v.get("project_root").and_then(|x| x.as_str()).map(str::to_string),
         });
     }
     metas.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -673,7 +675,7 @@ mod tests {
         .unwrap();
         fs::write(
             sessions_dir.join("b.json"),
-            serde_json::json!({"id": "b", "title": "B", "updated_at": 2}).to_string(),
+            serde_json::json!({"id": "b", "title": "B", "updated_at": 2, "project_root": "/tmp/proj"}).to_string(),
         )
         .unwrap();
         fs::write(sessions_dir.join("broken.json"), "not json").unwrap();
@@ -685,6 +687,8 @@ mod tests {
         let metas = sessions_list(&dir);
         let ids: Vec<&str> = metas.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["b", "a"]);
+        assert_eq!(metas[0].project_root.as_deref(), Some("/tmp/proj"));
+        assert_eq!(metas[1].project_root, None);
         fs::remove_dir_all(&dir).unwrap();
     }
 

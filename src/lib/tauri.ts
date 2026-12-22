@@ -124,8 +124,8 @@ export function llmModels(providerId: string): Promise<string[]> {
   return invoke("llm_models", { providerId });
 }
 
-export function llmTest(providerId: string): Promise<TestResult> {
-  return invoke("llm_test", { providerId });
+export function llmTest(providerId: string, keyIndex = 0): Promise<TestResult> {
+  return invoke("llm_test", { providerId, keyIndex });
 }
 
 export function llmChat(
@@ -204,7 +204,7 @@ export type Session = {
   plan_mode?: boolean;
 };
 
-export type SessionSummary = { id: string; title: string; updated_at: number };
+export type SessionSummary = { id: string; title: string; updated_at: number; project_root?: string | null };
 
 export function usageLoad(): Promise<Record<string, unknown>> {
   return invoke("usage_load", {});
@@ -241,7 +241,7 @@ export type ProjectInfo = { root: string; name: string; repo_map: string; rules:
 export type ReadResult = { path: string; text: string; start: number; end: number; total_lines: number };
 export type Hit = { path: string; line: number; text: string };
 export type Preview = { path: string; before: string; after: string; before_hash: string };
-export type CmdResult = { code: number | null; timed_out: boolean; cancelled: boolean; tail: string };
+export type CmdResult = { code: number | null; timed_out: boolean; cancelled: boolean; running: boolean; pid: number; tail: string };
 export type Permissions = { command_allowlist: string[] };
 
 export function projectOpen(path: string): Promise<ProjectInfo> {
@@ -315,10 +315,15 @@ export function cmdRun(
   command: string,
   timeoutS: number | undefined,
   onLine: (line: string) => void,
+  background = false,
 ): Promise<CmdResult> {
   const channel = new Channel<string>();
   channel.onmessage = onLine;
-  return invoke("cmd_run", { requestId, command, timeoutS, onLine: channel });
+  return invoke("cmd_run", { requestId, command, timeoutS, background, onLine: channel });
+}
+
+export function soundPlay(name: "splash" | "done" | "attention"): Promise<void> {
+  return invoke("sound_play", { name });
 }
 
 export function cmdCancel(requestId: string): Promise<void> {
@@ -340,6 +345,8 @@ export type SkillMeta = {
   description: string;
   argument_hint: string | null;
   source: "project" | "nexus" | "import" | "builtin";
+  applied: boolean;
+  enabled: boolean;
 };
 
 export type SkillList = { skills: SkillMeta[]; commands: SkillMeta[]; applied: string };
@@ -358,8 +365,12 @@ export function skillsConfigGet(): Promise<SkillsConfig> {
   return invoke("skills_config_get", {});
 }
 
-export function skillsConfigSet(dirs: string[], builtin: boolean): Promise<SkillsConfig> {
-  return invoke("skills_config_set", { dirs, builtin });
+export function skillsConfigSet(dirs: string[]): Promise<SkillsConfig> {
+  return invoke("skills_config_set", { dirs });
+}
+
+export function skillsToggle(id: string, enabled: boolean): Promise<void> {
+  return invoke("skills_toggle", { id, enabled });
 }
 
 export type ChatMeta = {
